@@ -375,10 +375,31 @@ internal fun rememberArtworkColors(
 
 // Keep quantized still palettes ready for ambient handoff, not just their 128px decodes.
 private val artworkPaletteCache = object : LinkedHashMap<String, MeshPalette>(0, 0.75f, true) {
-    override fun removeEldestEntry(eldest: Map.Entry<String, MeshPalette>) = size > 8
+    override fun removeEldestEntry(eldest: Map.Entry<String, MeshPalette>) = size > 48
 }
 
 fun cachedArtworkPalette(imageUrl: String?): MeshPalette? = imageUrl?.let(artworkPaletteCache::get)
+
+@Composable
+fun rememberArtworkAuraColors(imageUrl: String?): List<Color> {
+    val context = LocalPlatformContext.current
+    var colors by remember(imageUrl) {
+        mutableStateOf(cachedArtworkPalette(imageUrl)?.colors?.map { it.tuned() }.orEmpty())
+    }
+    LaunchedEffect(imageUrl) {
+        if (imageUrl == null) {
+            colors = emptyList()
+            return@LaunchedEffect
+        }
+        val resolved = cachedArtworkPalette(imageUrl) ?: run {
+            val bitmap = loadArtworkPaletteBitmap(context, imageUrl) ?: return@LaunchedEffect
+            withContext(Dispatchers.Default) { MeshPalette(paletteOf(bitmap)) }
+                .also { artworkPaletteCache[imageUrl] = it }
+        }
+        colors = resolved.colors.map { it.tuned() }
+    }
+    return colors
+}
 
 internal suspend fun prefetchArtworkPalette(context: PlatformContext, imageUrl: String): MeshPalette? {
     cachedArtworkPalette(imageUrl)?.let { return it }

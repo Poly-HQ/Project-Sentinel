@@ -44,12 +44,15 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import com.music.bitchord.ui.player.cachedArtworkPalette
+import com.music.bitchord.ui.player.rememberArtworkAuraColors
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -525,12 +528,29 @@ fun MiniPlayer(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
                 label = "miniArtWidth",
             )
+            val artModel = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
+            val thumbColors = rememberArtworkAuraColors(artModel)
+            val thumbGlow by animateColorAsState(
+                targetValue = thumbColors.firstOrNull() ?: Color.Transparent,
+                animationSpec = tween(420),
+                label = "miniThumbGlow",
+            )
+            val artShape = RoundedCornerShape(ART_CORNER)
             Box(
                 modifier = Modifier
                     .size(width = artWidth, height = 40.dp)
                     .playerDockArt(dock, ART_CORNER)
-                    .clip(RoundedCornerShape(ART_CORNER))
-                    .thumbnailBorder(RoundedCornerShape(ART_CORNER))
+                    .graphicsLayer {
+                        if (thumbGlow != Color.Transparent) {
+                            shape = artShape
+                            clip = false
+                            shadowElevation = 14.dp.toPx()
+                            ambientShadowColor = thumbGlow.copy(alpha = 0.85f)
+                            spotShadowColor = thumbGlow.copy(alpha = 0.78f)
+                        }
+                    }
+                    .clip(artShape)
+                    .thumbnailBorder(artShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 MiniPlayerArtwork(song, autoMixArtwork)
@@ -611,26 +631,71 @@ fun MiniPlayer(
 
 @Composable
 internal fun MiniThumbnailAura(song: Song, modifier: Modifier = Modifier) {
-    val model = rememberRemoteArtworkUrl(song)
-    val paletteColors = cachedArtworkPalette(model)?.colors.orEmpty()
-    val primary = paletteColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
-        ?: paletteColors.firstOrNull()?.takeIf { it != Color.Unspecified }
-        ?: MaterialTheme.colorScheme.primary
-    val secondary = paletteColors.getOrNull(2)?.takeIf { it != Color.Unspecified }
-        ?: primary
-    androidx.compose.foundation.Canvas(modifier = modifier) {
-        val center = androidx.compose.ui.geometry.Offset(x = size.height * 0.62f, y = size.height * 0.5f)
-        val radius = size.height * 2.2f
+    val model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
+    val palette = rememberArtworkAuraColors(model)
+    val c0 by animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura0")
+    val c1 by animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura1")
+    val c2 by animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura2")
+    val c3 by animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura3")
+    if (c0 == Color.Transparent && c1 == Color.Transparent && c2 == Color.Transparent && c3 == Color.Transparent) {
+        return
+    }
+    Canvas(modifier = modifier) {
+        val h = size.height
+        val w = size.width
+        val thumbCenterX = h * 0.57f
+        val thumbCenterY = h * 0.5f
+
         drawRect(
-            brush = Brush.radialGradient(
-                0f to primary.copy(alpha = 0.42f),
-                0.35f to secondary.copy(alpha = 0.24f),
-                0.72f to primary.copy(alpha = 0.06f),
-                1f to Color.Transparent,
-                center = center,
-                radius = radius,
+            brush = Brush.horizontalGradient(
+                0f to c0.copy(alpha = 0.22f),
+                0.32f to c1.copy(alpha = 0.16f),
+                0.68f to c2.copy(alpha = 0.14f),
+                1f to c3.copy(alpha = 0.18f),
             ),
         )
+
+        val blooms = arrayOf(
+            Triple(Offset(thumbCenterX - h * 0.35f, thumbCenterY - h * 0.38f), h * 1.45f, c0),
+            Triple(Offset(thumbCenterX - h * 0.28f, thumbCenterY + h * 0.42f), h * 1.50f, c1),
+            Triple(Offset(thumbCenterX + h * 0.42f, thumbCenterY - h * 0.36f), h * 1.65f, c2),
+            Triple(Offset(thumbCenterX + h * 0.48f, thumbCenterY + h * 0.40f), h * 1.80f, c3),
+        )
+        for ((center, radius, color) in blooms) {
+            if (color == Color.Transparent) continue
+            drawRect(
+                brush = Brush.radialGradient(
+                    0f to color.copy(alpha = 0.48f),
+                    0.46f to color.copy(alpha = 0.20f),
+                    1f to Color.Transparent,
+                    center = center,
+                    radius = radius,
+                ),
+            )
+        }
+
+        if (c2 != Color.Transparent) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    0f to c2.copy(alpha = 0.24f),
+                    0.5f to c2.copy(alpha = 0.10f),
+                    1f to Color.Transparent,
+                    center = Offset(w * 0.52f, h * 0.22f),
+                    radius = h * 2.2f,
+                ),
+            )
+        }
+        if (c3 != Color.Transparent) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    0f to c3.copy(alpha = 0.24f),
+                    0.5f to c3.copy(alpha = 0.10f),
+                    1f to Color.Transparent,
+                    center = Offset(w * 0.88f, h * 0.78f),
+                    radius = h * 2.3f,
+                ),
+            )
+        }
     }
 }
 
