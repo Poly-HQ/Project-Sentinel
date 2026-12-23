@@ -1119,7 +1119,7 @@ fun NowPlayingScreen(
     LaunchedEffect(fullscreenInPlace, videoMode) {
         if (!fullscreenInPlace || !videoMode) inPlaceFullscreen = false
     }
-    val videoFullscreen = videoMode && if (fullscreenInPlace) inPlaceFullscreen else sideways
+    val videoFullscreen = videoMode && if (fullscreenInPlace) inPlaceFullscreen else fullscreenRequested
     val enterFullscreen = {
         if (fullscreenInPlace) {
             inPlaceFullscreen = true
@@ -1379,7 +1379,7 @@ fun NowPlayingScreen(
     // turns the screen back, so Home would be left sideways. First in this list
     // so anything opened over the video, such as its quality sheet, closes first.
     PlayerBackHandler(
-        enabled = if (fullscreenInPlace) videoFullscreen else sideways && (videoMode || fullscreenRequested),
+        enabled = if (fullscreenInPlace) videoFullscreen else sideways && fullscreenRequested,
         onBack = exitFullscreen,
     )
 
@@ -2435,30 +2435,10 @@ fun NowPlayingScreen(
                 )
             }
         } else if (landscape) {
-            // Paused always wins outright over a scrub in progress — see
-            // [ARTWORK_PAUSE_SHRINK_SCALE].
-            val landscapeArtScale by animateFloatAsState(
-                targetValue = when {
-                    !isPlaying -> ARTWORK_PAUSE_SHRINK_SCALE
-                    scrub.scrubbing -> ARTWORK_DRAG_SHRINK_SCALE
-                    else -> ARTWORK_EXPANDED_SCALE
-                },
-                animationSpec = tween(durationMillis = ARTWORK_SCALE_DURATION_MS, easing = ArtworkScaleEasing),
-                label = "landscapeArtworkScale",
-            )
             val versionAligning by PlayerSettings.versionAlignmentInProgress.collectAsStateWithLifecycle()
             val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
-            val panelOpen = lyricsOpen || queueOpen
+            val panelOpen = queueOpen
 
-            // Where the sleeve is drawn this frame on its way to or from the mini
-            // player's cover, or null when it can't be worked out.
-            //
-            // Unlike the portrait sleeve, this one keeps its layout and is carried:
-            // it is square and so is the cover, so a move and a scale take it the
-            // whole way, with nothing about the picture's crop to re-lay out. It
-            // rides as much of the sheet's travel as it can without passing the
-            // cover — the same share, for the same reason, as the portrait
-            // sleeve's `dockRide`.
             fun landscapeDockPose(): LandscapeDockPose? {
                 if (dock == null) return null
                 val t = dockT()
@@ -2475,42 +2455,59 @@ fun NowPlayingScreen(
                 )
                 val ride = ((mini.top - open.top) / travel).coerceIn(0f, 1f)
                 val rect = lerp(mini, open.translate(0f, offset * ride), t)
-                // In the player's own pixels, where it sits this frame.
                 return LandscapeDockPose(
                     left = rect.left - anchor.x,
                     top = rect.top - anchor.y - offset,
                     scale = rect.width / open.width,
                 )
             }
-            // The sleeve's corner as laid out, rounding off into the cover's as it
-            // lands. Laid out at full size and drawn scaled, so asked for as the
-            // radius that comes out right once it has been scaled.
             val landscapeArtShape: () -> Shape = {
                 val t = dockT()
                 if (dock == null || t >= 1f) {
-                    dockFrame.cornerShape(LANDSCAPE_ART_CORNER)
+                    RectangleShape
                 } else {
                     val scale = landscapeDockPose()?.scale?.takeIf { it > 0f } ?: 1f
-                    dockFrame.cornerShape(lerp(dock.miniArtCorner(), LANDSCAPE_ART_CORNER, t) / scale)
+                    dockFrame.cornerShape(lerp(dock.miniArtCorner(), 0.dp, t) / scale)
                 }
             }
 
             Box(modifier = Modifier.fillMaxSize().then(dockHost)) {
                 LandscapePlayerLayout(
-                    pane = when {
-                        lyricsOpen -> PlayerPane.Lyrics
-                        queueOpen -> PlayerPane.Queue
-                        else -> PlayerPane.Main
-                    },
+                    pane = if (queueOpen) PlayerPane.Queue else PlayerPane.Main,
                     background = { backgroundModifier ->
-                        // The whole screen is the sheets' frost source: there is
-                        // no full-bleed banner here to be it instead.
-                        fullArtworkBlurContent(
-                            backgroundModifier
-                                .recordBackdrop(backdropLayer)
-                                .hazeSource(playerHaze)
-                                .then(if (!frostOff) Modifier.hazeSource(queueHaze, zIndex = -1f) else Modifier),
-                        )
+                        Box(modifier = backgroundModifier) {
+                            fullArtworkBlurContent(
+                                Modifier
+                                    .fillMaxSize()
+                                    .recordBackdrop(backdropLayer)
+                                    .hazeSource(playerHaze)
+                                    .then(if (!frostOff) Modifier.hazeSource(queueHaze, zIndex = -1f) else Modifier),
+                            )
+                            if (videoMode) {
+                                WhileShown({ !docking() || dockT() > 0.08f }) {
+                                    MusicVideoSurface(
+                                        videoId = song.videoId,
+                                        fit = false,
+                                        bottomFade = 0f,
+                                        blurRadiusDp = 12f,
+                                        onRenderedChanged = { videoRendered = it },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = 0.22f),
+                                                    Color.Black.copy(alpha = 0.46f),
+                                                ),
+                                            ),
+                                        ),
+                                )
+                            }
+                        }
                     },
                     artwork = { artworkModifier ->
                         LandscapeArtwork(
@@ -2531,13 +2528,11 @@ fun NowPlayingScreen(
                             captureStill = dockMoving,
                             onStillCaptured = onStillCaptured,
                             onClipResumed = onClipResumed,
-                            // A clip decoding behind a player on its way to the
-                            // bar is work nobody sees — see [dockMoving].
                             pausedForTransition = dockMoving || overlayOpen.value,
+                            blended = true,
+                            fadeShare = dockT,
                             sleeveShape = landscapeArtShape,
-                            // Let go of on the way to the mini player, whose
-                            // cover sits flat in its bar.
-                            shadowFraction = dockT,
+                            shadowFraction = { 0f },
                             modifier = artworkModifier
                                 .then(
                                     if (dock != null) {
@@ -2546,10 +2541,6 @@ fun NowPlayingScreen(
                                         Modifier
                                     },
                                 )
-                                // While it docks the sleeve is drawn by the player
-                                // itself, over everything and outside the player's
-                                // fade — see [dockHost] — at the place and size
-                                // [landscapeDockPose] gives it.
                                 .drawWithContent {
                                     val pose = if (docking()) landscapeDockPose() else null
                                     if (pose != null) {
@@ -2559,9 +2550,6 @@ fun NowPlayingScreen(
                                         sleeveLayer.record { this@drawWithContent.drawContent() }
                                     } else {
                                         if (docking()) {
-                                            // Nowhere to fly to this frame: the
-                                            // portal draws nothing rather than a
-                                            // stale copy.
                                             dockFrame.portalScale = 0f
                                         }
                                         drawContent()
@@ -2569,17 +2557,9 @@ fun NowPlayingScreen(
                                 }
                                 .then(skipSwipeGesture)
                                 .graphicsLayer {
-                                    // The paused shrink and the swipe nudge are
-                                    // let go of on the way, as the portrait
-                                    // sleeve's are: the cover does neither.
                                     val t = dockT()
-                                    val scale = if (t >= 1f) landscapeArtScale else 1f + (landscapeArtScale - 1f) * t
-                                    scaleX = scale
-                                    scaleY = scale
                                     translationX = if (t >= 1f) swipeSettle.value else swipeSettle.value * t
                                 }
-                                // With a panel up the sleeve is the way back to
-                                // the player, as the portrait thumbnail is.
                                 .clickable(
                                     enabled = panelOpen,
                                     interactionSource = remember { MutableInteractionSource() },
@@ -2589,49 +2569,19 @@ fun NowPlayingScreen(
                                     closeLyrics()
                                 },
                         ) {
-                            // A music video where the window doesn't make it the
-                            // whole screen — a tablet held sideways: the picture
-                            // takes the sleeve's own square, letterboxed in black
-                            // (or cropped to it, under square video thumbnails),
-                            // with the same corner buttons as the upright card.
-                            // Put away for the trip to the mini player, as the
-                            // portrait card is: the cover in the bar is the still.
-                            if (videoMode) {
-                                WhileShown({ !docking() || dockT() > 0.08f }) {
-                                    MusicVideoSurface(
-                                        videoId = song.videoId,
-                                        fit = false,
-                                        bottomFade = 0f,
-                                        onRenderedChanged = { videoRendered = it },
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                shape = landscapeArtShape()
-                                                clip = true
-                                            },
-                                    )
-                                }
-                            }
-                            // The stats belong to the player, not to the sleeve, so
-                            // they leave it along with the rest of the player.
                             SleeveNerdStats(
                                 song = song,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    // Faded with the player rather than flown with
-                                    // the sleeve: the cover in the bar has none.
                                     .graphicsLayer { alpha = if (panelOpen) 0f else dockFade() },
                                 bestPart = { BestPartPill(song, position, playerHaze, onSeek, overlayOpen = { overlayOpen.value }) },
                             )
                         }
                     },
-                    actions = playerActions,
                     mainPane = { compact ->
                         LandscapeMainPane(
                             compact = compact,
-                            caption = if (hideSongStatus) null else playbackOriginText(song, playedBy),
-                            onOpenCaption = openPlaybackOrigin,
                             credits = {
                                 LandscapeCredits(
                                     song = song,
@@ -2643,10 +2593,39 @@ fun NowPlayingScreen(
                                     onOpenMenu = onOpenMenu,
                                     onOpenAlbum = onOpenAlbum,
                                     onOpenArtist = onOpenArtist,
-                                    iconSize = 25.dp,
+                                    compact = compact,
+                                    iconSize = if (compact) 21.dp else 24.dp,
                                 )
                             },
-                            lyricStrip = null,
+                            inlineLyrics = {
+                                LyricsTranslationMotion(
+                                    trigger = lyricsTranslation.transition,
+                                    reduceMotion = lyricsTranslation.reduceMotion,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) { particleProgress ->
+                                    LyricsPanel(
+                                        lines = lyrics.orEmpty(),
+                                        subLines = lyricsTranslation.subLines,
+                                        trackKey = song.videoId,
+                                        playhead = lyricsPlayhead,
+                                        looking = !lyricsUnavailable,
+                                        isPlaying = isPlaying && position.advancing,
+                                        onSeekToLine = seekToLyric,
+                                        controlsOpen = true,
+                                        onRevealControls = {},
+                                        onHideControls = {},
+                                        translationProgress = particleProgress,
+                                        centerFocus = true,
+                                        compact = true,
+                                        emptyText = if (lyricsUnavailable) {
+                                            stringResource(Res.string.lyrics_not_available)
+                                        } else {
+                                            lyricsLoadingText
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            },
                             scrubber = {
                                 PlayerScrubber(
                                     shown = shown,
@@ -2679,10 +2658,17 @@ fun NowPlayingScreen(
                                     onPlayPause = onPlayPause,
                                     onNext = onNext,
                                     compact = compact,
+                                    small = true,
                                     animationsActive = !panelOpen,
                                 )
                             },
-                            volume = null,
+                            outputRow = {
+                                LandscapeOutputRow(
+                                    accountName = accountName,
+                                    onOpenOutput = openAudioOutput,
+                                    onOpenCast = { showCast = true },
+                                )
+                            },
                         )
                     },
                     lyricsPane = {

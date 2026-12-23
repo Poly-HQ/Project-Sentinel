@@ -205,17 +205,8 @@ internal fun AndroidCanvasArtworkPlayer(
      * this is a parameter here rather than a mask the caller could draw.
      */
     bottomFade: Float = 0f,
-    /** Optional end of the fade in view pixels; defaults to the view's bottom edge. */
     bottomFadeEndPx: Float? = null,
-    /**
-     * Halts decoding for the length of a caller-driven transition — the sleeve
-     * collapsing into the queue or lyrics panel and back — rather than only at
-     * the two ends of it. That collapse is driven by the same clock as this
-     * clip's own fade, and a decoder left running through it competes with the
-     * slide for the same frame budget; the stutter that produced this flag was
-     * the decode, not the animation. The clip keeps its last frame on screen
-     * while paused, so there is nothing to fade back in once it lifts.
-     */
+    rightFade: Float = 0f,
     pausedForTransition: Boolean = false,
     /** See [CanvasArtworkPlayer]'s parameter of the same name. */
     resumeDelayMs: Long = 0L,
@@ -621,8 +612,8 @@ internal fun AndroidCanvasArtworkPlayer(
                 view.applyContentTransform(clipAspect, contentMode, alignPortraitTop)
             }
             val masked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val fadeChanged = applied.fadeDiffers(bottomFade, bounds, bottomFadeEndPx)
-                if (fadeChanged) frame.updateBottomFade(bottomFade, bounds, bottomFadeEndPx)
+                val fadeChanged = applied.fadeDiffers(bottomFade, rightFade, bounds, bottomFadeEndPx)
+                if (fadeChanged) frame.updateBottomFade(bottomFade, rightFade, bounds, bottomFadeEndPx)
                 val generation = organicReveal?.generation?.takeIf {
                     organicReveal.allowSpatialMask && nowPlaying && visibility > 0f &&
                         reducedMotion?.value != true && systemMotion?.scaleFactor != 0f
@@ -635,6 +626,7 @@ internal fun AndroidCanvasArtworkPlayer(
                 }
             } else {
                 frame.fadeFraction = bottomFade
+                frame.rightFadeFraction = rightFade
                 frame.fadeEndPx = bottomFadeEndPx
                 false
             }
@@ -862,6 +854,23 @@ private fun createBottomFade(fraction: Float, bounds: IntSize, endPx: Float?): L
  * What the update block last applied to the clip's view, so it re-applies a
  * transform or a fade only when one of its inputs has actually changed.
  */
+@RequiresApi(Build.VERSION_CODES.S)
+private fun createRightFade(fraction: Float, bounds: IntSize): LinearGradient? {
+    val w = bounds.width.toFloat()
+    if (fraction <= 0.001f || w <= 0f) return null
+    return LinearGradient(
+        w * (1f - fraction.coerceAtMost(1f)),
+        0f,
+        w,
+        0f,
+        IntArray(FADE_CURVE_STOPS + 1) { i ->
+            android.graphics.Color.argb(1f - smootherStep(i / FADE_CURVE_STOPS.toFloat()), 0f, 0f, 0f)
+        },
+        FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
+        Shader.TileMode.CLAMP,
+    )
+}
+
 private class AppliedLook {
     private var aspect = Float.NaN
     private var mode: CanvasContentMode? = null
@@ -870,6 +879,7 @@ private class AppliedLook {
     private var height = -1
 
     private var fade = Float.NaN
+    private var rightFade = Float.NaN
     private var fadeBounds = IntSize(-1, -1)
     private var fadeEnd: Float? = Float.NaN
 
@@ -891,9 +901,10 @@ private class AppliedLook {
         return true
     }
 
-    fun fadeDiffers(fraction: Float, bounds: IntSize, endPx: Float?): Boolean {
-        if (fraction == fade && bounds == fadeBounds && endPx == fadeEnd) return false
+    fun fadeDiffers(fraction: Float, rightFraction: Float, bounds: IntSize, endPx: Float?): Boolean {
+        if (fraction == fade && rightFraction == rightFade && bounds == fadeBounds && endPx == fadeEnd) return false
         fade = fraction
+        rightFade = rightFraction
         fadeBounds = bounds
         fadeEnd = endPx
         return true
@@ -920,14 +931,34 @@ private class FadingBottomFrame(context: Context) : FrameLayout(context) {
     private var outgoingEffectApplied = false
 
     @RequiresApi(Build.VERSION_CODES.S)
-    fun updateBottomFade(fraction: Float, bounds: IntSize, endPx: Float?) {
-        bottomShader = createBottomFade(fraction, bounds, endPx)
-        bottomEffect = bottomShader?.let {
-            RenderEffect.createBlendModeEffect(
-                RenderEffect.createOffsetEffect(0f, 0f), // This node's own content.
-                RenderEffect.createShaderEffect(it),
+    fun updateBottomFade(fraction: Float, rightFraction: Float, bounds: IntSize, endPx: Float?) {
+        val vShader = createBottomFade(fraction, bounds, endPx)
+        val hShader = createRightFade(rightFraction, bounds)
+        bottomShader = vShader ?: hShader
+        bottomEffect = when {
+            vShader != null && hShader != null -> {
+                val vertical = RenderEffect.createBlendModeEffect(
+                    RenderEffect.createOffsetEffect(0f, 0f),
+                    RenderEffect.createShaderEffect(vShader),
+                    BlendMode.DST_IN,
+                )
+                RenderEffect.createBlendModeEffect(
+                    vertical,
+                    RenderEffect.createShaderEffect(hShader),
+                    BlendMode.DST_IN,
+                )
+            }
+            vShader != null -> RenderEffect.createBlendModeEffect(
+                RenderEffect.createOffsetEffect(0f, 0f),
+                RenderEffect.createShaderEffect(vShader),
                 BlendMode.DST_IN,
             )
+            hShader != null -> RenderEffect.createBlendModeEffect(
+                RenderEffect.createOffsetEffect(0f, 0f),
+                RenderEffect.createShaderEffect(hShader),
+                BlendMode.DST_IN,
+            )
+            else -> null
         }
     }
 
@@ -1022,18 +1053,22 @@ private class FadingBottomFrame(context: Context) : FrameLayout(context) {
         view.setLayerPaint(if (alpha == 255) null else Paint().apply { this.alpha = alpha })
     }
 
-    /** Share of the height, from the bottom, over which the child dissolves. */
     var fadeFraction: Float = 0f
         set(value) {
             val clamped = value.coerceIn(0f, 1f)
             if (clamped == field) return
             field = clamped
-            // A software layer would defeat the point — the texture has to stay
-            // hardware-composited — so this is only ever the invalidate.
             gradient = null
             invalidate()
         }
-    /** Optional video bottom in this frame's pixels; null retains the historical view bottom. */
+    var rightFadeFraction: Float = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (clamped == field) return
+            field = clamped
+            rightGradient = null
+            invalidate()
+        }
     var fadeEndPx: Float? = null
         set(value) {
             if (value == field) return
@@ -1047,39 +1082,64 @@ private class FadingBottomFrame(context: Context) : FrameLayout(context) {
     }
     private var gradient: LinearGradient? = null
     private var gradientHeight = 0
+    private var rightGradient: LinearGradient? = null
+    private var rightGradientWidth = 0
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         gradient = null
+        rightGradient = null
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         val fade = fadeFraction
+        val rFade = rightFadeFraction
         val endY = fadeEndPx?.coerceIn(0f, height.toFloat()) ?: height.toFloat()
-        if (fade <= 0.001f || endY <= 0f) {
+        val hasV = fade > 0.001f && endY > 0f
+        val hasH = rFade > 0.001f && width > 0
+        if (!hasV && !hasH) {
             super.dispatchDraw(canvas)
             return
         }
-        // Along smootherstep, the same dissolve the still artwork's banner uses,
-        // so neither end of it shows as a line across the video.
-        val shader = gradient?.takeIf { gradientHeight == height } ?: LinearGradient(
-            0f,
-            endY * (1f - fade),
-            0f,
-            endY,
-            IntArray(FADE_CURVE_STOPS + 1) { i ->
-                android.graphics.Color.argb(1f - smootherStep(i / FADE_CURVE_STOPS.toFloat()), 0f, 0f, 0f)
-            },
-            FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
-            Shader.TileMode.CLAMP,
-        ).also {
-            gradient = it
-            gradientHeight = height
-        }
-        maskPaint.shader = shader
         val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         super.dispatchDraw(canvas)
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), maskPaint)
+        if (hasV) {
+            val shader = gradient?.takeIf { gradientHeight == height } ?: LinearGradient(
+                0f,
+                endY * (1f - fade),
+                0f,
+                endY,
+                IntArray(FADE_CURVE_STOPS + 1) { i ->
+                    android.graphics.Color.argb(1f - smootherStep(i / FADE_CURVE_STOPS.toFloat()), 0f, 0f, 0f)
+                },
+                FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
+                Shader.TileMode.CLAMP,
+            ).also {
+                gradient = it
+                gradientHeight = height
+            }
+            maskPaint.shader = shader
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), maskPaint)
+        }
+        if (hasH) {
+            val w = width.toFloat()
+            val shader = rightGradient?.takeIf { rightGradientWidth == width } ?: LinearGradient(
+                w * (1f - rFade),
+                0f,
+                w,
+                0f,
+                IntArray(FADE_CURVE_STOPS + 1) { i ->
+                    android.graphics.Color.argb(1f - smootherStep(i / FADE_CURVE_STOPS.toFloat()), 0f, 0f, 0f)
+                },
+                FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
+                Shader.TileMode.CLAMP,
+            ).also {
+                rightGradient = it
+                rightGradientWidth = width
+            }
+            maskPaint.shader = shader
+            canvas.drawRect(0f, 0f, w, height.toFloat(), maskPaint)
+        }
         canvas.restoreToCount(layer)
     }
 }
@@ -1164,6 +1224,7 @@ private fun AndroidCanvasVideoContents(spec: CanvasVideoSpec, modifier: Modifier
         onCoverChanged = spec.onCoverChanged,
         bottomFade = spec.bottomFade,
         bottomFadeEndPx = spec.bottomFadeEndPx,
+        rightFade = spec.rightFade,
         pausedForTransition = spec.pausedForTransition,
         resumeDelayMs = spec.resumeDelayMs,
         startPositionMs = spec.startPositionMs,

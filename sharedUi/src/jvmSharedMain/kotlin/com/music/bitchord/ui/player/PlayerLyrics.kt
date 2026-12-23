@@ -1827,6 +1827,8 @@ internal fun LyricsPanel(
     author: String = "",
     lyricsSource: LyricsSource? = null,
     onProviderClick: (() -> Unit)? = null,
+    compact: Boolean = false,
+    emptyText: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val panelPlaying = isPlaying && active
@@ -2055,9 +2057,17 @@ internal fun LyricsPanel(
 
     if (lines.isEmpty()) {
         val empty = modifier.revealLyricsControlsOnTap(!controlsOpen, onBottomHalfTap)
-        // "None" is a finding, and it is only worth reporting once the lookup
-        // has actually come back with it.
-        if (looking) {
+        if (compact) {
+            Box(empty, contentAlignment = Alignment.CenterStart) {
+                Text(
+                    text = emptyText ?: if (looking) "" else stringResource(Res.string.no_lyrics_for_track),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.38f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (looking) {
             LyricsSkeleton(empty)
         } else {
             Box(empty, contentAlignment = Alignment.Center) {
@@ -2071,33 +2081,47 @@ internal fun LyricsPanel(
         return
     }
 
+    val rowRoom = if (compact) 4.dp else GLOW_ROOM
     LazyColumn(
         state = listState,
         modifier = modifier
-            .bleedHorizontally(PLAYER_GUTTER)
+            .then(if (compact) Modifier else Modifier.bleedHorizontally(PLAYER_GUTTER))
             .nestedScroll(controlsOnScroll)
             .nestedScroll(keepScroll)
-            // Browsing leaves taps to each lyric row's seek action throughout
-            // the list — and picking leaves them nothing at all: the gesture
-            // below takes taps at the initial pass, so while a pick is open it
-            // would swallow every choice before the row ever saw it.
             .revealLyricsControlsOnTap(!controlsOpen && !picking, onBottomHalfTap)
-            .fadingEdges(),
-        // Each row carries GLOW_ROOM of its own inset for the halo, so the
-        // list hands that much back — otherwise the lines would sit a glow's
-        // width further apart and further in than they used to.
-        // Centred, half the viewport above the first line, so that it too can
-        // be brought to the middle.
-        contentPadding = PaddingValues(
-            top = if (centered) {
-                with(LocalDensity.current) { viewportHeight.toDp() } * 0.5f
-            } else {
-                40.dp - GLOW_ROOM
-            },
-            bottom = with(LocalDensity.current) { viewportHeight.toDp() } * 0.8f,
-            start = PLAYER_GUTTER - GLOW_ROOM,
-            end = PLAYER_GUTTER - GLOW_ROOM,
-        ),
+            .then(
+                if (compact) {
+                    Modifier.fadingEdges(
+                        topFadePx = { 14.dp.toPx() },
+                        bottomFadePx = { 14.dp.toPx() },
+                    )
+                } else {
+                    Modifier.fadingEdges()
+                },
+            ),
+        contentPadding = if (compact) {
+            PaddingValues(
+                top = if (centered) {
+                    with(LocalDensity.current) { viewportHeight.toDp() } * 0.36f
+                } else {
+                    4.dp
+                },
+                bottom = with(LocalDensity.current) { viewportHeight.toDp() } * 0.55f,
+                start = 0.dp,
+                end = 0.dp,
+            )
+        } else {
+            PaddingValues(
+                top = if (centered) {
+                    with(LocalDensity.current) { viewportHeight.toDp() } * 0.5f
+                } else {
+                    40.dp - GLOW_ROOM
+                },
+                bottom = with(LocalDensity.current) { viewportHeight.toDp() } * 0.8f,
+                start = PLAYER_GUTTER - GLOW_ROOM,
+                end = PLAYER_GUTTER - GLOW_ROOM,
+            )
+        },
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         itemsIndexed(lines) { index, line ->
@@ -2255,7 +2279,23 @@ internal fun LyricsPanel(
                 }
             } else {
                 val alignEnd = duet && line.alignment == LyricAlignment.End
-                val style = if (isSynced) {
+                val style = if (compact) {
+                    if (isSynced) {
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 17.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
+                        )
+                    }
+                } else if (isSynced) {
                     MaterialTheme.typography.headlineLarge.copy(
                         fontSize = 34.sp,
                         lineHeight = 41.sp,
@@ -2404,8 +2444,8 @@ internal fun LyricsPanel(
                 // seeks to the same place.
                 val sub = subReveal.lines?.getOrNull(index)
                 val subStyle = style.copy(
-                    fontSize = SUB_LYRIC_FONT_SIZE,
-                    lineHeight = SUB_LYRIC_LINE_HEIGHT,
+                    fontSize = if (compact) 12.sp else SUB_LYRIC_FONT_SIZE,
+                    lineHeight = if (compact) 16.sp else SUB_LYRIC_LINE_HEIGHT,
                     fontWeight = FontWeight.Bold,
                 )
                 // The answering voice is only on screen while it is being sung,
@@ -2463,7 +2503,7 @@ internal fun LyricsPanel(
                         browsing = browsing,
                         picking = picking,
                         glowAlpha = glow,
-                        room = GLOW_ROOM,
+                        room = rowRoom,
                         alignEnd = alignEnd,
                         laneLocked = duet,
                         modifier = Modifier.fillMaxWidth(),
@@ -2493,9 +2533,7 @@ internal fun LyricsPanel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .revealBelow(subReveal.progress)
-                                // Tucked up into the lead's glow inset so the
-                                // pair reads as one line in two scripts.
-                                .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM)
+                                .padding(start = rowRoom, end = rowRoom, bottom = rowRoom)
                                 .offset(y = -SUB_LYRIC_TUCK)
                                 .graphicsLayer { alpha = SUB_LYRIC_ALPHA },
                         )
@@ -2528,10 +2566,7 @@ internal fun LyricsPanel(
                                 rise = false,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    // No top inset: the lead's own bottom room is
-                                    // the gap, which leaves the two voices closer
-                                    // to each other than to the rows either side.
-                                    .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM)
+                                    .padding(start = rowRoom, end = rowRoom, bottom = rowRoom)
                                     .graphicsLayer { alpha = BACKING_ALPHA },
                             )
                             sub?.background
@@ -2556,7 +2591,7 @@ internal fun LyricsPanel(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .revealBelow(subReveal.progress)
-                                            .padding(start = GLOW_ROOM, end = GLOW_ROOM, bottom = GLOW_ROOM)
+                                            .padding(start = rowRoom, end = rowRoom, bottom = rowRoom)
                                             .offset(y = -SUB_LYRIC_TUCK)
                                             .graphicsLayer { alpha = BACKING_ALPHA * SUB_LYRIC_ALPHA },
                                     )
@@ -2567,12 +2602,14 @@ internal fun LyricsPanel(
                 }
             }
         }
-        item(key = "lyrics-credits-footer") {
-            LyricsCreditsFooter(
-                author = author,
-                lyricsSource = lyricsSource,
-                onProviderClick = onProviderClick,
-            )
+        if (!compact) {
+            item(key = "lyrics-credits-footer") {
+                LyricsCreditsFooter(
+                    author = author,
+                    lyricsSource = lyricsSource,
+                    onProviderClick = onProviderClick,
+                )
+            }
         }
     }
 }

@@ -195,13 +195,14 @@ private val QUEUE_PRIMARY_HEADING_TOP_PADDING = 2.dp
 internal fun Modifier.fadingEdges(
     bottomInset: Dp = 0.dp,
     topFadePx: DrawScope.() -> Float = { PLAYER_LIST_EDGE_FADE.toPx() },
+    bottomFadePx: DrawScope.() -> Float = { PLAYER_LIST_EDGE_FADE.toPx() },
 ): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     .drawWithContent {
         val bottom = (size.height - bottomInset.toPx()).coerceAtLeast(0f)
         clipRect(bottom = bottom) {
             this@drawWithContent.drawContent()
-            val fade = PLAYER_LIST_EDGE_FADE.toPx()
+            val fade = bottomFadePx()
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(Color.Transparent, Color.Black),

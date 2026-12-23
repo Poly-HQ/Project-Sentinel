@@ -89,6 +89,7 @@ interface PlayerHost {
         onRenderedChanged: (Boolean) -> Unit,
         modifier: Modifier,
         bottomFade: Float = 0f,
+        blurRadiusDp: Float = 0f,
     ) = Unit
 
     /** Whether [videoId] shows its picture, rather than playing as audio by the listener's choice. */
@@ -241,7 +242,8 @@ internal fun MusicVideoSurface(
     fit: Boolean = true,
     onRenderedChanged: (Boolean) -> Unit = {},
     bottomFade: Float = 0f,
-) = PlayerPlatform.host.MusicVideo(videoId, fit, onRenderedChanged, modifier, bottomFade)
+    blurRadiusDp: Float = 0f,
+) = PlayerPlatform.host.MusicVideo(videoId, fit, onRenderedChanged, modifier, bottomFade, blurRadiusDp)
 
 private val NoWatch = MutableStateFlow(WatchOutputUi())
 private val NoConnect = MutableStateFlow(emptyList<ConnectOutputUi>())
@@ -474,8 +476,9 @@ class CanvasVideoSpec(
     val refreshFrameEveryMs: Long?,
     val frameCapturePx: Int,
     val onCoverChanged: (Float) -> Unit,
-    val bottomFade: Float,
-    val bottomFadeEndPx: Float?,
+    val bottomFade: Float = 0f,
+    val bottomFadeEndPx: Float? = null,
+    val rightFade: Float = 0f,
     val pausedForTransition: Boolean,
     val resumeDelayMs: Long,
     val startPositionMs: Long,
@@ -527,6 +530,7 @@ fun CanvasArtworkPlayer(
     onCoverChanged: (Float) -> Unit = {},
     bottomFade: Float = 0f,
     bottomFadeEndPx: Float? = null,
+    rightFade: Float = 0f,
     pausedForTransition: Boolean = false,
     /** How long the clip holds still after [pausedForTransition] lifts before it plays on. */
     resumeDelayMs: Long = 0L,
@@ -563,6 +567,7 @@ fun CanvasArtworkPlayer(
             onCoverChanged = onCoverChanged,
             bottomFade = bottomFade,
             bottomFadeEndPx = bottomFadeEndPx,
+            rightFade = rightFade,
             pausedForTransition = pausedForTransition,
             resumeDelayMs = resumeDelayMs,
             startPositionMs = startPositionMs,

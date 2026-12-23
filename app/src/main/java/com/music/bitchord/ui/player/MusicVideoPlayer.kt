@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
@@ -711,7 +713,9 @@ internal fun AndroidMusicVideo(
     modifier: Modifier,
     priority: Int = 1,
     bottomFade: Float = 0f,
+    blurRadiusDp: Float = 0f,
 ) {
+    val blurRadiusPx = with(LocalDensity.current) { blurRadiusDp.coerceAtLeast(0f).dp.toPx() }
     val foreground = rememberIsForeground()
     var view by remember { mutableStateOf<TextureView?>(null) }
     DisposableEffect(view, foreground, priority) {
@@ -759,7 +763,7 @@ internal fun AndroidMusicVideo(
                     textureView = texture
                     texture.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                         applyTransform(requestedAspect, requestedFit)
-                        applyBottomFade(requestedFade)
+                        applyEffects(requestedFade, requestedBlurPx)
                     }
                     addView(texture)
                 }
@@ -768,7 +772,7 @@ internal fun AndroidMusicVideo(
                 val texture = frame.textureView ?: return@AndroidView
                 texture.alpha = alpha
                 frame.applyTransform(aspect, fit)
-                frame.applyBottomFade(bottomFade)
+                frame.applyEffects(bottomFade, blurRadiusPx)
             },
             onRelease = { frame ->
                 if (view === frame.textureView) view = null
@@ -783,11 +787,13 @@ private class VideoFadeFrame(context: Context) : FrameLayout(context) {
     private var requestedAspect = Float.NaN
     private var requestedFit = false
     private var requestedFade = 0f
+    private var requestedBlurPx = 0f
     private var lastAspect = Float.NaN
     private var lastFit = false
     private var lastW = -1
     private var lastH = -1
     private var lastFade = Float.NaN
+    private var lastBlurPx = Float.NaN
     private var lastFadeW = -1
     private var lastFadeH = -1
     private var fadeGradient: LinearGradient? = null
@@ -837,29 +843,41 @@ private class VideoFadeFrame(context: Context) : FrameLayout(context) {
         texture.setTransform(matrix)
     }
 
-    fun applyBottomFade(fraction: Float) {
+    fun applyEffects(fraction: Float, blurPx: Float) {
         requestedFade = fraction
+        requestedBlurPx = blurPx
         val clamped = fraction.coerceIn(0f, 1f)
+        val blur = blurPx.coerceAtLeast(0f)
         val texture = textureView ?: return
         val w = texture.width
         val h = texture.height
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (clamped == lastFade && w == lastFadeW && h == lastFadeH) return
+            if (clamped == lastFade && blur == lastBlurPx && w == lastFadeW && h == lastFadeH) return
             lastFade = clamped
+            lastBlurPx = blur
             lastFadeW = w
             lastFadeH = h
-            if (clamped <= 0.001f || h <= 0) {
-                texture.setRenderEffect(null)
+            val blurEffect = if (blur > 0.5f) {
+                RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
             } else {
-                val shader = createFadeShader(clamped, h.toFloat())
-                texture.setRenderEffect(
-                    RenderEffect.createBlendModeEffect(
-                        RenderEffect.createOffsetEffect(0f, 0f),
-                        RenderEffect.createShaderEffect(shader),
-                        BlendMode.DST_IN,
-                    ),
-                )
+                null
             }
+            val fadeShader = if (clamped > 0.001f && h > 0) createFadeShader(clamped, h.toFloat()) else null
+            val effect = when {
+                blurEffect != null && fadeShader != null -> RenderEffect.createBlendModeEffect(
+                    blurEffect,
+                    RenderEffect.createShaderEffect(fadeShader),
+                    BlendMode.DST_IN,
+                )
+                fadeShader != null -> RenderEffect.createBlendModeEffect(
+                    RenderEffect.createOffsetEffect(0f, 0f),
+                    RenderEffect.createShaderEffect(fadeShader),
+                    BlendMode.DST_IN,
+                )
+                blurEffect != null -> blurEffect
+                else -> null
+            }
+            texture.setRenderEffect(effect)
             fadeFraction = 0f
         } else {
             fadeFraction = clamped
@@ -872,6 +890,7 @@ private class VideoFadeFrame(context: Context) : FrameLayout(context) {
         lastH = -1
         lastFadeW = -1
         lastFadeH = -1
+        lastBlurPx = Float.NaN
         fadeGradient = null
     }
 

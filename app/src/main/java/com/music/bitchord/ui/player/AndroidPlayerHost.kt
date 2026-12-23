@@ -164,7 +164,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         onRenderedChanged: (Boolean) -> Unit,
         modifier: Modifier,
         bottomFade: Float,
-    ) = AndroidMusicVideo(videoId, fit, onRenderedChanged, modifier, bottomFade = bottomFade)
+        blurRadiusDp: Float,
+    ) = AndroidMusicVideo(videoId, fit, onRenderedChanged, modifier, bottomFade = bottomFade, blurRadiusDp = blurRadiusDp)
 
     override fun showsMusicVideoPicture(videoId: String): Boolean = MusicOnlyPlayback.showsPicture(videoId)
 

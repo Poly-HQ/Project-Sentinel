@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -54,15 +56,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.music.bitchord.ui.graphics.FADE_CURVE_STOPS
+import com.music.bitchord.ui.graphics.smootherStep
 import com.music.bitchord.ui.components.ExplicitBadge
 import com.music.bitchord.ui.components.menuAnchor
 import com.music.bitchord.ui.haptics.Haptic
@@ -142,15 +150,34 @@ private val LANDSCAPE_HANDLE_STRIP = 24.dp
  * cutout down the short edges, and the player's content keeps clear of all
  * three while its backdrop still runs underneath them.
  */
+internal const val LANDSCAPE_ART_FADE_FRACTION = 0.34f
+
+private fun Modifier.artworkRightFade(shown: () -> Float, fraction: () -> Float): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val share = shown()
+        val frac = fraction()
+        if (share > 0f && frac > 0f) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colorStops = Array(FADE_CURVE_STOPS + 1) { i ->
+                        val t = i / FADE_CURVE_STOPS.toFloat()
+                        t to Color.Black.copy(alpha = 1f - share * smootherStep(t))
+                    },
+                    startX = size.width * (1f - frac),
+                    endX = size.width,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
 @Composable
 internal fun LandscapePlayerLayout(
     pane: PlayerPane,
     background: @Composable (Modifier) -> Unit,
-    /** The sleeve; handed a modifier that already fixes its square size. */
     artwork: @Composable (Modifier) -> Unit,
-    /** The row under the sleeve, emitted into its column. */
-    actions: @Composable () -> Unit,
-    /** Credits and transport. [compact] is a phone-height window. */
     mainPane: @Composable (compact: Boolean) -> Unit,
     lyricsPane: @Composable () -> Unit,
     queuePane: @Composable () -> Unit,
@@ -159,51 +186,35 @@ internal fun LandscapePlayerLayout(
     Box(modifier = modifier.fillMaxSize()) {
         background(Modifier.fillMaxSize())
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                // The status bar counted whether or not it is showing, so the
-                // layout holds still when the player hides it.
-                .windowInsetsPadding(WindowInsets.safeDrawing.union(stableStatusBarInsets())),
-            contentAlignment = Alignment.TopCenter,
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val compact = maxHeight < LANDSCAPE_COMPACT_HEIGHT
             val gutter = if (compact) LANDSCAPE_GUTTER_COMPACT else PLAYER_GUTTER
+            val artWidth = minOf(maxWidth * 0.48f, maxHeight * 1.12f)
+            val rightStart = (artWidth * 0.88f).coerceAtLeast(maxWidth * 0.44f)
 
-            Row(
+            artwork(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(artWidth)
+                    .fillMaxHeight(),
+            )
+
+            val paneEasing = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
+            Box(
                 modifier = Modifier
-                    .widthIn(max = LANDSCAPE_PLAYER_MAX_WIDTH)
                     .fillMaxSize()
+                    .padding(start = rightStart)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing
+                            .union(stableStatusBarInsets())
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End),
+                    )
                     .padding(
-                        top = LANDSCAPE_HANDLE_STRIP,
-                        bottom = if (compact) 8.dp else 20.dp,
+                        end = gutter,
+                        top = if (compact) 10.dp else 18.dp,
+                        bottom = if (compact) 6.dp else 14.dp,
                     ),
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(horizontal = gutter),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    // The sleeve is square and takes whichever of the two axes
-                    // runs out first once the row below has had its height —
-                    // the column's width on a big tablet, the height on
-                    // anything shorter. Measured here rather than estimated,
-                    // so the row under it can never be pushed off the bottom.
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        artwork(Modifier.size(minOf(maxWidth, maxHeight)))
-                    }
-                    Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
-                    actions()
-                }
-
-                val paneEasing = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
                 AnimatedContent(
                     targetState = pane,
                     transitionSpec = {
@@ -214,58 +225,26 @@ internal fun LandscapePlayerLayout(
                             (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
                                 slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { -direction * 32 })
                     },
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                    contentAlignment = Alignment.TopStart,
+                    modifier = Modifier.fillMaxSize(),
                     label = "landscapePane",
                 ) { shown ->
                     when (shown) {
                         PlayerPane.Main -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = gutter),
-                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopStart,
                         ) {
                             mainPane(compact)
                         }
-                        // The lyric sheet and the queue both reach back across
-                        // [PLAYER_GUTTER] on their own (see
-                        // [bleedHorizontally]), so that is the padding they
-                        // get: their scroll areas then run exactly to the
-                        // column's edges.
-                        PlayerPane.Lyrics -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
+                        PlayerPane.Lyrics -> Box(modifier = Modifier.fillMaxSize()) {
                             lyricsPane()
                         }
-                        PlayerPane.Queue -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
+                        PlayerPane.Queue -> Box(modifier = Modifier.fillMaxSize()) {
                             queuePane()
                         }
                     }
                 }
             }
-
-            // The sheet closes from a downward drag anywhere nothing else
-            // claims, as it does in portrait; this is only the promise.
-            val hideHandle by PlayerSettings.hidePlayerHandle.collectAsStateWithLifecycle()
-            if (!hideHandle) Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = 8.dp)
-                    .width(38.dp)
-                    .height(5.dp)
-                    .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
-                    .clip(RoundedCornerShape(3.dp))
-                    .additiveChrome(LocalPlayerChrome.current)
-                    .background(chromeWhite(0.70f)),
-            )
         }
     }
 }
@@ -306,40 +285,32 @@ internal fun LandscapeArtwork(
     modifier: Modifier = Modifier,
     /** Halts the clip for a transition — see [CanvasArtworkPlayer]'s own. */
     pausedForTransition: Boolean = false,
-    /**
-     * The sleeve's shape, asked for each frame: its corner rounds off into the
-     * mini player's cover's as the player docks into it.
-     */
-    sleeveShape: () -> Shape = { LandscapeArtShape },
-    /** How much of the sleeve's shadow is cast, 1 at rest. */
+    blended: Boolean = true,
+    fadeShare: () -> Float = { 1f },
+    sleeveShape: () -> Shape = { if (blended) RectangleShape else LandscapeArtShape },
     shadowFraction: () -> Float = { 1f },
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
-    val casts = artLoaded || canvasRendered
+    val casts = (artLoaded || canvasRendered) && !blended
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // What `.shadow` and then `.clip` laid down, asked for in the
-                // layers' own blocks so a docking player can move them
-                // without recomposing the sleeve.
-                //
-                // Only cast once there is a picture: on the flat placeholder
-                // tile a shadow reads as a second, darker square.
                 .graphicsLayer {
                     shadowElevation = if (casts) 14.dp.toPx() * shadowFraction() else 0f
                     shape = sleeveShape()
-                    // As `.shadow` did: it clips only when it casts.
                     clip = casts
                 }
                 .graphicsLayer {
                     shape = sleeveShape()
                     clip = true
                 }
-                .background(Color.Black.copy(alpha = 0.18f)),
+                .then(
+                    if (blended) Modifier else Modifier.background(Color.Black.copy(alpha = 0.18f)),
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (!artLoaded && !canvasRendered) {
+            if (!artLoaded && !canvasRendered && !blended) {
                 Icon(
                     imageVector = BitChordIcons.MusicNote,
                     contentDescription = null,
@@ -350,10 +321,15 @@ internal fun LandscapeArtwork(
             AutoMixPlayerCover(
                 art = art,
                 frames = autoMixFrames.baseUnderCanvas(canvasPair),
-                // Not drawn under a clip that got there first — see the
-                // portrait sleeve's note on TextureView stacking order.
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (blended) {
+                            Modifier.artworkRightFade(fadeShare) { LANDSCAPE_ART_FADE_FRACTION }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .drawWithContent {
                         if (artLoaded || !canvasRendered) drawContent()
                         if (!hideCanvas && canvas?.source == CanvasSource.APPLE && transitionStillVisible()) {
@@ -365,6 +341,8 @@ internal fun LandscapeArtwork(
                 CanvasArtworkPlayer(
                     canvas = clip,
                     isPlaying = isPlaying,
+                    contentMode = CanvasContentMode.CROP,
+                    rightFade = if (blended) LANDSCAPE_ART_FADE_FRACTION else 0f,
                     pausedForTransition = pausedForTransition || (standby && canvasPair?.started != true) ||
                         (!standby && freezeCanvas),
                     presentationAlpha = {
@@ -412,42 +390,32 @@ internal fun LandscapeArtwork(
 @Composable
 internal fun LandscapeMainPane(
     compact: Boolean,
-    /** "Playing from …", or null where Settings hides it. */
-    caption: String?,
-    onOpenCaption: () -> Unit,
     credits: @Composable () -> Unit,
-    /** The one-line lyric over the scrubber; null where synced lyrics are off. */
-    lyricStrip: (@Composable () -> Unit)?,
+    inlineLyrics: @Composable () -> Unit,
     scrubber: @Composable () -> Unit,
     transport: @Composable () -> Unit,
-    /** Null where Settings hides the volume bar. */
-    volume: (@Composable () -> Unit)?,
+    outputRow: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier
-            .widthIn(max = PLAYER_MAX_WIDTH)
-            .fillMaxWidth(),
+        modifier = modifier.fillMaxSize(),
     ) {
-        if (caption != null) {
-            PlaybackOriginCaption(
-                text = caption,
-                onClick = onOpenCaption,
-                textAlign = TextAlign.Start,
-                contentPadding = PaddingValues(vertical = 2.dp),
-            )
-            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-        }
         credits()
-        Spacer(Modifier.height(if (compact) 2.dp else 10.dp))
-        lyricStrip?.invoke()
-        scrubber()
-        Spacer(Modifier.height(if (compact) 0.dp else 8.dp))
-        transport()
-        if (volume != null) {
-            Spacer(Modifier.height(if (compact) 0.dp else 12.dp))
-            volume()
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            inlineLyrics()
         }
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        scrubber()
+        Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
+        transport()
+        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+        outputRow()
     }
 }
 
@@ -472,6 +440,7 @@ internal fun LandscapeCredits(
     /** Null browse id for anyone but the lead credit — see [NowPlayingScreen]. */
     onOpenArtist: (browseId: String?, name: String) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     iconSize: androidx.compose.ui.unit.Dp = 19.dp,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -486,10 +455,9 @@ internal fun LandscapeCredits(
                 val artistColor = chromeWhite(0.55f)
                 MarqueeText(
                     text = song.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (compact) MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     onOverflowChange = { titleOverflowing = it },
-                    // Before the title, in the artist line's colour.
                     leading = if (song.isExplicit == true) {
                         { ExplicitBadge(artistColor) }
                     } else {
@@ -503,10 +471,8 @@ internal fun LandscapeCredits(
                     credits = remember(song.artist, song.artists, song.artistId) {
                         artistCredits(song.artist, song.artists, song.artistId)
                     },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W500),
+                    style = (if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium).copy(fontWeight = FontWeight.W500),
                     color = artistColor,
-                    // A title that's also scrolling gets to go first — starting
-                    // together reads as clutter, so the artist waits a beat.
                     startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
                     onOpenArtist = onOpenArtist,
                 )

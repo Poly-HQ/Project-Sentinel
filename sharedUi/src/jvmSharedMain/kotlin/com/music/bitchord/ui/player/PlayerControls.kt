@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +77,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
@@ -660,24 +662,35 @@ private const val GLASS_FLAT_ALPHA = 0.72f
 @Composable
 internal fun TransportRow(
     isPlaying: Boolean,
-    /** While the stream resolves and buffers, the play glyph would be a lie. */
     isLoading: Boolean,
-    /**
-     * Lit whenever back has something to do — a track to step to, or enough
-     * elapsed to restart this one. Faded and inert, not removed, while a party
-     * host holds the controls: the transport keeps its shape either way.
-     */
     previousEnabled: Boolean,
     nextEnabled: Boolean,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     compact: Boolean = false,
+    small: Boolean = false,
     animationsActive: Boolean = true,
 ) {
-    val playSize = if (compact) 58.dp else 74.dp
-    val playTouch = if (compact) 76.dp else 92.dp
-    val skipSize = if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE
+    val playSize = when {
+        small && compact -> 44.dp
+        small -> 54.dp
+        compact -> 58.dp
+        else -> 74.dp
+    }
+    val playTouch = when {
+        small && compact -> 56.dp
+        small -> 68.dp
+        compact -> 76.dp
+        else -> 92.dp
+    }
+    val skipSize = when {
+        small && compact -> 32.dp
+        small -> 38.dp
+        compact -> 44.dp
+        else -> PLAYER_SKIP_ICON_SIZE
+    }
+    val skipTouch = if (small) 46.dp else PLAYER_SKIP_TOUCH_SIZE
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val previousMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
     val nextMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
@@ -690,8 +703,6 @@ internal fun TransportRow(
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
-        // SpaceAround, not SpaceEvenly: the outer margins take half a gap, so
-        // the three buttons spread a little further apart from each other.
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -699,7 +710,7 @@ internal fun TransportRow(
             icon = Res.drawable.ic_player_previous,
             contentDescription = stringResource(Res.string.widget_previous),
             size = skipSize,
-            touchSize = PLAYER_SKIP_TOUCH_SIZE,
+            touchSize = skipTouch,
             heightScale = PLAYER_SKIP_HEIGHT_SCALE,
             onClick = onPrevious,
             enabled = previousEnabled,
@@ -708,13 +719,11 @@ internal fun TransportRow(
             skipPrevious = true,
         )
         if (isLoading) {
-            // Same footprint as the play/pause target — a smaller box here
-            // would shunt everything below it on every load.
             Box(Modifier.size(playTouch), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     color = Color.White,
                     strokeWidth = 3.dp,
-                    modifier = Modifier.size(if (compact) 30.dp else 38.dp),
+                    modifier = Modifier.size(if (small) 24.dp else if (compact) 30.dp else 38.dp),
                 )
             }
         } else {
@@ -732,7 +741,7 @@ internal fun TransportRow(
             icon = Res.drawable.ic_player_next,
             contentDescription = stringResource(Res.string.widget_next),
             size = skipSize,
-            touchSize = PLAYER_SKIP_TOUCH_SIZE,
+            touchSize = skipTouch,
             heightScale = PLAYER_SKIP_HEIGHT_SCALE,
             onClick = onNext,
             enabled = nextEnabled,
@@ -1776,6 +1785,85 @@ private fun PillSegment(
  * longer what the listener is checking. The tap follows the label — whichever
  * one is on screen is the thing it opens.
  */
+@Composable
+internal fun LandscapeOutputRow(
+    accountName: String?,
+    onOpenOutput: () -> Unit,
+    onOpenCast: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberHaptics()
+    val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
+    val watch by PlayerPlatform.host.watchOutput.collectAsStateWithLifecycle()
+    val pcs by PlayerPlatform.host.connectOutputs.collectAsStateWithLifecycle()
+    val outputGlyph = rememberOutputGlyph()
+    val localName = rememberAudioOutputName(accountName)
+    val deviceLabel = cast.connectedName
+        ?: watch.takeIf { it.active }?.name?.takeIf { it.isNotBlank() }
+        ?: pcs.firstOrNull { it.active }?.name
+        ?: localName
+    val iconTint = chromeWhite(0.75f)
+    val castConnected = cast.connectedName != null
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    haptics.play(Haptic.Tap)
+                    onOpenOutput()
+                }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = deviceLabel,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = chromeWhite(0.70f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            PopTransitionIcon(
+                icon = outputGlyph.icon,
+                iconSize = (outputGlyph.size * 0.72f).coerceIn(15.dp, 19.dp),
+                tint = iconTint,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    haptics.play(Haptic.Tap)
+                    onOpenCast()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (castConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                contentDescription = stringResource(Res.string.cast),
+                tint = if (castConnected) Color.White else chromeWhite(0.72f),
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
 @Composable
 internal fun OutputCaption(
     onOpenMembers: () -> Unit,
