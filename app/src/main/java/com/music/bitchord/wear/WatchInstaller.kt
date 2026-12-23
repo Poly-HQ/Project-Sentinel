@@ -87,8 +87,9 @@ object WatchInstaller {
 
     private fun bundledHash(context: Context): String? = cachedHash ?: runCatching {
         context.assets.open(SHA_ASSET).bufferedReader().use { it.readText().trim() }
-    }.getOrElse {
+    }.recoverCatching {
         File(context.filesDir, SHA_ASSET).takeIf { it.isFile }?.readText()?.trim()
+            ?: error("missing")
     }.getOrNull()?.also { cachedHash = it }
 
     // ---- What is on the watches ----
