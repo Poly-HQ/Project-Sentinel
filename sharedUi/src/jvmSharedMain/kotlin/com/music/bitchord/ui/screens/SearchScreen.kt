@@ -88,6 +88,8 @@ import com.music.bitchord.ui.components.SearchPlayingBars
 import com.music.bitchord.ui.components.VerifiedAuthorBadge
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.songListSkeleton
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 import java.util.Locale
 
 @Composable
@@ -1029,11 +1031,15 @@ private fun RecentSearchEntityRow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() -> Unit)? = null) {
+    val haptics = rememberHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .longPressMenuClickable(
-                onClick = onClick,
+                onClick = {
+                    haptics.play(Haptic.Tap)
+                    onClick()
+                },
                 onLongClick = onLongPress,
                 liftPadding = PaddingValues(horizontal = PAGE_GUTTER),
             )

@@ -32,9 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -115,7 +115,7 @@ fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Mo
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val press by animateFloatAsState(if (pressed) 0.96f else 1f, tween(120), label = "replay-year-press")
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberHaptics()
     val fontSize = with(LocalDensity.current) { (height * 0.5f).toSp() }
     val style = TextStyle(fontSize = fontSize, fontWeight = FontWeight.W900, color = Color.White, lineHeight = fontSize)
 
@@ -129,9 +129,7 @@ fun ReplayYearButton(badge: ReplayYearBadge, height: Dp, modifier: Modifier = Mo
             .clip(RoundedCornerShape(height / 2))
             .background(fill)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
-                if (HapticsSettings.enabled) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
+                haptics.play(Haptic.Tap)
                 badge.onOpen()
             }
             .semantics { contentDescription = badge.contentDescription }

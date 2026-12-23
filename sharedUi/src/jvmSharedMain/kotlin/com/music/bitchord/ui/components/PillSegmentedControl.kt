@@ -26,11 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
-import com.music.bitchord.ui.haptics.HapticsSettings
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
@@ -68,7 +67,7 @@ fun PillSegmentedControl(
     disabled: Set<Int> = emptySet(),
 ) {
     if (options.isEmpty()) return
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberHaptics()
     val density = LocalDensity.current
     val style = MaterialTheme.typography.labelMedium
     val measurer = rememberTextMeasurer()
@@ -173,9 +172,7 @@ fun PillSegmentedControl(
                                 indication = null,
                             ) {
                                 if (index != selected) {
-                                    if (HapticsSettings.enabled) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
+                                    haptics.play(Haptic.Select)
                                     onSelect(index)
                                 }
                             }

@@ -58,6 +58,8 @@ enum class Haptic {
      * listener pressing a button on the screen they are holding.
      */
     TrackChange,
+    ScrubTick,
+    EdgeBump,
 }
 
 /**

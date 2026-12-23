@@ -45,9 +45,12 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.data.settings.MixBlend
+import com.music.bitchord.ui.haptics.Haptic
+import com.music.bitchord.ui.haptics.rememberHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.cos
 
 /**
@@ -153,19 +156,20 @@ fun ThinSlider(
         label = "fillFactor",
     )
 
+    val haptics = rememberHaptics()
     Box(
         modifier = modifier
             .fillMaxWidth()
-            // Generous invisible touch target — the visible bar is only ~7dp.
             .height(activeHeight + 22.dp)
-            // One gesture loop for both taps and drags. Two separate detectors
-            // — a drag one plus a tap one — meant taps never landed: the drag
-            // detector took the pointer and a tap has no drag to report.
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     dragging = true
-                    onValueChange((down.position.x / size.width).coerceIn(0f, 1f))
+                    val startValue = (down.position.x / size.width).coerceIn(0f, 1f)
+                    var lastStep = (startValue * SCRUB_STEPS).roundToInt()
+                    var lastTickNanos = System.nanoTime()
+                    haptics.play(Haptic.Tick)
+                    onValueChange(startValue)
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -175,12 +179,21 @@ fun ThinSlider(
                             break
                         }
                         if (pointer.positionChanged()) {
-                            onValueChange((pointer.position.x / size.width).coerceIn(0f, 1f))
+                            val nextValue = (pointer.position.x / size.width).coerceIn(0f, 1f)
+                            val step = (nextValue * SCRUB_STEPS).roundToInt()
+                            val nowNanos = System.nanoTime()
+                            if (step != lastStep && nowNanos - lastTickNanos >= SCRUB_TICK_INTERVAL_NS) {
+                                lastStep = step
+                                lastTickNanos = nowNanos
+                                haptics.play(if (step == 0 || step == SCRUB_STEPS) Haptic.EdgeBump else Haptic.ScrubTick)
+                            }
+                            onValueChange(nextValue)
                             pointer.consume()
                         }
                     }
 
                     dragging = false
+                    haptics.play(Haptic.Select)
                     onValueChangeFinished?.invoke()
                 }
             },
@@ -283,6 +296,8 @@ fun ThinSlider(
 }
 
 private const val SHEEN_BAND_FRACTION = 0.34f
+private const val SCRUB_STEPS = 50
+private const val SCRUB_TICK_INTERVAL_NS = 24_000_000L
 
 /** Share of the Automix window each feathered end takes, before the limits below. */
 private const val WINDOW_FEATHER_SHARE = 0.4f

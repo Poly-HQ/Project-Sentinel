@@ -53,51 +53,53 @@ actual fun rememberHaptics(): Haptics {
 
 private class Beat(val kind: Kind, val scale: Float, val gapMs: Long) {
     enum class Kind(val pulseMs: Long, val amplitude: Int) {
-        Tick(6, 130),
-        LowTick(8, 115),
-        Click(10, 225),
-        Thud(14, 245),
-        QuickRise(12, 160),
+        Tick(5, 145),
+        LowTick(8, 130),
+        Click(10, 235),
+        Thud(14, 250),
+        QuickRise(11, 175),
     }
 }
 
 private fun rhythmOf(haptic: Haptic): List<Beat> = when (haptic) {
-    Haptic.Tick -> listOf(Beat(Beat.Kind.Tick, 0.50f, 0))
-    Haptic.Tap -> listOf(Beat(Beat.Kind.Click, 0.68f, 0))
-    Haptic.Select -> listOf(Beat(Beat.Kind.Click, 0.82f, 0))
+    Haptic.Tick -> listOf(Beat(Beat.Kind.Tick, 0.58f, 0))
+    Haptic.Tap -> listOf(Beat(Beat.Kind.Click, 0.78f, 0))
+    Haptic.Select -> listOf(Beat(Beat.Kind.Click, 0.92f, 0))
     Haptic.ToggleOn -> listOf(
-        Beat(Beat.Kind.LowTick, 0.42f, 0),
-        Beat(Beat.Kind.Click, 0.90f, 32),
+        Beat(Beat.Kind.LowTick, 0.52f, 0),
+        Beat(Beat.Kind.Click, 0.96f, 28),
     )
     Haptic.ToggleOff -> listOf(
-        Beat(Beat.Kind.Click, 0.65f, 0),
-        Beat(Beat.Kind.LowTick, 0.32f, 30),
+        Beat(Beat.Kind.Click, 0.72f, 0),
+        Beat(Beat.Kind.LowTick, 0.38f, 26),
     )
     Haptic.SkipNext -> listOf(
-        Beat(Beat.Kind.Tick, 0.45f, 0),
-        Beat(Beat.Kind.Click, 0.85f, 34),
+        Beat(Beat.Kind.Tick, 0.55f, 0),
+        Beat(Beat.Kind.Click, 0.94f, 30),
     )
     Haptic.SkipPrevious -> listOf(
-        Beat(Beat.Kind.Click, 0.85f, 0),
-        Beat(Beat.Kind.Tick, 0.45f, 34),
+        Beat(Beat.Kind.Click, 0.94f, 0),
+        Beat(Beat.Kind.Tick, 0.55f, 30),
     )
     Haptic.Resume -> listOf(
-        Beat(Beat.Kind.LowTick, 0.45f, 0),
-        Beat(Beat.Kind.Click, 0.92f, 38),
+        Beat(Beat.Kind.LowTick, 0.56f, 0),
+        Beat(Beat.Kind.Click, 0.98f, 34),
     )
     Haptic.Pause -> listOf(
-        Beat(Beat.Kind.Click, 0.82f, 0),
-        Beat(Beat.Kind.LowTick, 0.38f, 36),
+        Beat(Beat.Kind.Click, 0.88f, 0),
+        Beat(Beat.Kind.LowTick, 0.44f, 32),
     )
     Haptic.Expand -> listOf(
-        Beat(Beat.Kind.QuickRise, 0.45f, 0),
-        Beat(Beat.Kind.Click, 0.72f, 28),
+        Beat(Beat.Kind.QuickRise, 0.55f, 0),
+        Beat(Beat.Kind.Click, 0.84f, 26),
     )
     Haptic.Slam -> listOf(
-        Beat(Beat.Kind.Thud, 0.95f, 0),
-        Beat(Beat.Kind.LowTick, 0.45f, 40),
+        Beat(Beat.Kind.Thud, 1.0f, 0),
+        Beat(Beat.Kind.LowTick, 0.58f, 36),
     )
-    Haptic.TrackChange -> listOf(Beat(Beat.Kind.LowTick, 0.55f, 0))
+    Haptic.TrackChange -> listOf(Beat(Beat.Kind.LowTick, 0.65f, 0))
+    Haptic.ScrubTick -> listOf(Beat(Beat.Kind.Tick, 0.38f, 0))
+    Haptic.EdgeBump -> listOf(Beat(Beat.Kind.Thud, 0.74f, 0))
 }
 
 private class PrimitiveSupport(
@@ -283,13 +285,13 @@ private object Primitives {
 @RequiresApi(Build.VERSION_CODES.Q)
 private object Predefined {
     fun forHaptic(haptic: Haptic): VibrationEffect = when (haptic) {
-        Haptic.Tick, Haptic.TrackChange ->
+        Haptic.Tick, Haptic.TrackChange, Haptic.ScrubTick ->
             VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
         Haptic.Tap, Haptic.Select, Haptic.ToggleOff, Haptic.Pause, Haptic.SkipPrevious ->
             VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
         Haptic.ToggleOn, Haptic.Resume, Haptic.SkipNext, Haptic.Expand ->
             VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK)
-        Haptic.Slam ->
+        Haptic.Slam, Haptic.EdgeBump ->
             VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
     }
 }
