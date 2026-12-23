@@ -201,14 +201,14 @@ impl HapticsDspState {
         let mut emitted = 0usize;
 
         let gain = match intensity {
-            0 => 0.65f32,
-            2 => 1.18f32,
-            _ => 0.92f32,
+            0 => 0.50f32,
+            2 => 0.95f32,
+            _ => 0.72f32,
         };
         let sensitivity = match intensity {
-            0 => 1.35f32,
-            2 => 0.92f32,
-            _ => 1.12f32,
+            0 => 1.40f32,
+            2 => 0.95f32,
+            _ => 1.15f32,
         };
 
         for frame in 0..max_frames {
@@ -254,27 +254,26 @@ impl HapticsDspState {
                     self.flux_bass_avg += 0.055 * (bass_flux - self.flux_bass_avg);
                     self.flux_snare_avg += 0.065 * (snare_flux - self.flux_snare_avg);
 
-                    let bass_ratio = ((sub_rms + kick_rms) / (full_rms + 0.025)).clamp(0.0, 1.5);
-                    self.bass_ratio_ema += 0.008 * (bass_ratio - self.bass_ratio_ema);
-                    let sub_hot = if sub_rms > 0.105 { 1.0f32 } else { 0.0f32 };
-                    self.sub_density_ema += 0.012 * (sub_hot - self.sub_density_ema);
+                    let sub_ratio = (sub_rms / (full_rms + 0.04)).clamp(0.0, 1.0);
+                    self.bass_ratio_ema += 0.008 * (sub_ratio - self.bass_ratio_ema);
+                    let sub_hot = if sub_rms > 0.26 && sub_ratio > 0.62 { 1.0f32 } else { 0.0f32 };
+                    self.sub_density_ema += 0.010 * (sub_hot - self.sub_density_ema);
                     let since_kick_sec = (self.sample_clock.saturating_sub(self.last_kick_sample) as f32) / self.sample_rate;
                     if since_kick_sec > 0.75 {
                         self.rhythm_score = (self.rhythm_score - 0.0045).max(0.0);
                     }
-                    let raw_target = (((self.bass_ratio_ema - 0.36) * 1.9).clamp(0.0, 1.0) * 0.45
-                        + self.rhythm_score * 0.35
-                        + (self.sub_density_ema * 1.4).clamp(0.0, 1.0) * 0.20)
-                        .clamp(0.0, 1.0);
+                    let sub_dom = ((self.bass_ratio_ema - 0.54) / 0.28).clamp(0.0, 1.0);
+                    let boost_dom = ((self.sub_density_ema - 0.30) / 0.45).clamp(0.0, 1.0);
+                    let raw_target = (sub_dom * (0.55 + 0.45 * self.rhythm_score) + boost_dom * 0.35).clamp(0.0, 1.0);
                     let target_dance = if mode == 2 { 1.0 } else { raw_target };
-                    let rate = if target_dance > self.dance_factor { 0.018 } else { 0.006 };
+                    let rate = if target_dance > self.dance_factor { 0.014 } else { 0.008 };
                     self.dance_factor += rate * (target_dance - self.dance_factor);
                     let df = if mode == 2 { 1.0 } else { self.dance_factor.clamp(0.0, 1.0) };
 
-                    let global_cooldown = (self.sample_rate * (0.135 - 0.057 * df)) as u64;
-                    let kick_cooldown = (self.sample_rate * (0.185 - 0.077 * df)) as u64;
-                    let snare_cooldown = (self.sample_rate * (0.200 - 0.045 * df)) as u64;
-                    let rumble_cooldown = (self.sample_rate * (0.250 - 0.150 * df)) as u64;
+                    let global_cooldown = (self.sample_rate * (0.175 - 0.045 * df)) as u64;
+                    let kick_cooldown = (self.sample_rate * (0.240 - 0.075 * df)) as u64;
+                    let snare_cooldown = (self.sample_rate * (0.260 - 0.040 * df)) as u64;
+                    let rumble_cooldown = (self.sample_rate * (0.420 - 0.140 * df)) as u64;
 
                     let sub_delta = (sub_rms - self.prev_sub_rms).max(0.0);
                     let kick_delta = (kick_rms - self.prev_kick_rms).max(0.0);
@@ -284,16 +283,17 @@ impl HapticsDspState {
                     self.prev_snare_rms = snare_rms;
 
                     let bass_score = bass_flux * 0.85 + (kick_delta + sub_delta * 1.1) * 3.0;
-                    let bass_mult = 2.45 - 0.65 * df;
-                    let kick_env_mult = 1.00 - 0.30 * df;
-                    let bass_floor = 0.185 - 0.055 * df;
+                    let bass_mult = 2.75 - 0.50 * df;
+                    let kick_env_mult = 1.15 - 0.27 * df;
+                    let bass_floor = 0.24 - 0.07 * df;
                     let bass_thresh = (self.flux_bass_avg * bass_mult + self.kick_env * kick_env_mult).max(bass_floor) * sensitivity;
-                    let kick_rms_gate = 0.068 - 0.018 * df;
-                    let sub_rms_gate = 0.078 - 0.018 * df;
-                    let kick_gain = gain * (0.90 + 0.46 * df);
+                    let kick_rms_gate = 0.095 - 0.025 * df;
+                    let sub_rms_gate = 0.115 - 0.030 * df;
+                    let kick_gain = gain * (0.85 + 0.30 * df);
                     let snare_score = snare_flux * 0.9 + snare_delta * 2.8;
-                    let snare_thresh = (self.flux_snare_avg * 2.85 + self.snare_env * 1.15).max(0.24) * sensitivity;
-                    let rumble_gate = (self.sub_env * (2.25 - 0.55 * df)).max(0.165 - 0.045 * df) * sensitivity;
+                    let snare_thresh = (self.flux_snare_avg * 3.20 + self.snare_env * 1.35).max(0.30) * sensitivity;
+                    let rumble_gate = (self.sub_env * (2.35 - 0.35 * df)).max(0.24 - 0.04 * df) * sensitivity;
+                    let heavy_kick_thresh = (self.flux_bass_avg * 2.6 + self.kick_env * 1.05).max(0.22);
 
                     let global_ready = self.sample_clock.saturating_sub(self.last_any_sample) >= global_cooldown;
                     let kick_ready = self.sample_clock.saturating_sub(self.last_kick_sample) >= kick_cooldown;
@@ -307,11 +307,9 @@ impl HapticsDspState {
                     {
                         if self.last_kick_sample > 0 {
                             let ioi = (self.sample_clock.saturating_sub(self.last_kick_sample) as f32) / self.sample_rate;
-                            if (0.28..=0.66).contains(&ioi) {
+                            if sub_rms > 0.16 && bass_score > heavy_kick_thresh && (0.34..=0.58).contains(&ioi) {
                                 let consistent = self.last_kick_interval > 0.0
-                                    && ((ioi - self.last_kick_interval).abs() < 0.085
-                                        || (ioi * 2.0 - self.last_kick_interval).abs() < 0.10
-                                        || (ioi - self.last_kick_interval * 2.0).abs() < 0.10);
+                                    && (ioi - self.last_kick_interval).abs() < 0.055;
                                 let bump = if consistent { 0.24 } else { 0.08 };
                                 self.rhythm_score = (self.rhythm_score + bump).min(1.0);
                                 self.last_kick_interval = ioi;
@@ -321,8 +319,8 @@ impl HapticsDspState {
                             }
                         }
                         let norm = ((bass_score - bass_thresh * 0.65) / (bass_thresh * 1.95)).clamp(0.0, 1.0);
-                        let strength = ((0.32 + norm * 0.64) * kick_gain).clamp(0.28, 1.0);
-                        let dur = (15.0 + norm * 11.0 + df * 10.0).round() as i32;
+                        let strength = ((0.26 + norm * 0.58) * kick_gain).clamp(0.22, 0.96);
+                        let dur = (14.0 + norm * 9.0 + df * 7.0).round() as i32;
                         self.last_kick_sample = self.sample_clock;
                         self.last_any_sample = self.sample_clock;
                         Some((KIND_KICK, (strength * 1000.0).round() as i32, dur))
@@ -330,23 +328,23 @@ impl HapticsDspState {
                         && global_ready
                         && snare_ready
                         && snare_score > snare_thresh
-                        && snare_rms > 0.060
+                        && snare_rms > 0.095
                         && bass_score < bass_thresh * 0.75
                     {
                         let norm = ((snare_score - snare_thresh * 0.7) / (snare_thresh * 2.0)).clamp(0.0, 1.0);
-                        let strength = ((0.24 + norm * 0.48) * gain).clamp(0.22, 0.72);
+                        let strength = ((0.20 + norm * 0.38) * gain).clamp(0.18, 0.58);
                         let dur = (8.0 + norm * 5.0).round() as i32;
                         self.last_snare_sample = self.sample_clock;
                         self.last_any_sample = self.sample_clock;
                         Some((KIND_SNARE, (strength * 1000.0).round() as i32, dur))
-                    } else if df >= 0.36
+                    } else if df >= 0.65
                         && global_ready
                         && rumble_ready
                         && sub_rms > rumble_gate
                         && self.sample_clock.saturating_sub(self.last_kick_sample) >= kick_cooldown
                     {
                         let norm = ((sub_rms / (self.sub_env.max(0.06) * 3.0)) - 0.5).clamp(0.0, 1.0);
-                        let strength = ((0.22 + norm * 0.44 + df * 0.22) * gain).clamp(0.22, 0.84);
+                        let strength = ((0.20 + norm * 0.34 + (df - 0.65).max(0.0) * 0.35) * gain).clamp(0.18, 0.64);
                         let dur = (22.0 + norm * 14.0 + df * 8.0).round() as i32;
                         self.last_rumble_sample = self.sample_clock;
                         self.last_any_sample = self.sample_clock;
