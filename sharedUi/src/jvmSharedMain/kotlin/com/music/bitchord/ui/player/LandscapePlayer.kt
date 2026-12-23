@@ -610,10 +610,12 @@ internal fun LandscapeLyricsPane(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                LyricsStatusWithChange(
-                    status = status,
-                    onStatusClick = onStatusClick,
-                )
+                if (status.isNotBlank()) {
+                    LyricsStatusWithChange(
+                        status = status,
+                        onStatusClick = onStatusClick,
+                    )
+                }
             }
             Box(Modifier.height(34.dp).widthIn(min = LYRICS_TOGGLE_SLOT), contentAlignment = Alignment.CenterEnd) {
                 translationToggle()

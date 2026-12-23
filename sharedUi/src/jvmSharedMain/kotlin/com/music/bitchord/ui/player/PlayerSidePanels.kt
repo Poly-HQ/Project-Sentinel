@@ -114,6 +114,9 @@ fun LyricsSidePanel(
                         onHideControls = {},
                         translationProgress = particleProgress,
                         centerFocus = true,
+                        author = song.artist,
+                        lyricsSource = lyricsSource,
+                        onProviderClick = { showLyricsProviders = true },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

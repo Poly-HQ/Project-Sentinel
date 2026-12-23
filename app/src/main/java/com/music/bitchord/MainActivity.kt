@@ -4591,7 +4591,7 @@ private fun BitChordApp(
                                 nextSong = player.queue.getOrNull(player.queueIndex + 1),
                                 autoMixArtwork = miniArtwork,
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(2.dp))
                         }
                         FloatingBottomBar(
                             tabs = tabs,

@@ -215,7 +215,7 @@ fun FloatingBottomBar(
                 ),
             )
             .windowInsetsPadding(floatingBarInsets)
-            .padding(top = 18.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
+            .padding(top = 8.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
     ) {
         Row(
             modifier = Modifier

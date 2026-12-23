@@ -222,9 +222,7 @@ fun GlassNavBar(
         sizes = FloatingTabBarDefaults.sizes(
             tabBarContentPadding = PaddingValues(PILL_INSET),
             tabExpandedContentPadding = PaddingValues(vertical = TAB_VERTICAL_PADDING),
-            // Collapsed, Apple's row is narrower and more spaced: 48pt circles
-            // 28pt in from the screen's sides, 14pt apart, centred on the line
-            // the expanded bar's middle runs along.
+            componentSpacing = 4.dp,
             inlineComponentSpacing = INLINE_SPACING,
             inlineBarPadding = PaddingValues(
                 start = INLINE_GUTTER - NAV_BAR_GUTTER,

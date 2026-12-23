@@ -8,6 +8,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.provider.Settings
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +73,7 @@ internal fun rememberAndroidAudioOutputs(): List<AudioOutputDevice> {
     // broadcast that has already been and gone.
     val selectedId by AudioRouting.selectedId.collectAsStateWithLifecycle()
     var outputs by remember(manager) { mutableStateOf(AudioRouting.outputs(manager)) }
+    var phoneName by remember(context) { mutableStateOf(deviceMarketName(context)) }
 
     val pipelineActiveId by remember {
         AudioOutputStatus.current.map { it.activeDeviceId }.distinctUntilChanged()
@@ -81,6 +83,7 @@ internal fun rememberAndroidAudioOutputs(): List<AudioOutputDevice> {
     DisposableEffect(manager, selectedId, lifecycle) {
         fun refresh() {
             outputs = AudioRouting.outputs(manager)
+            phoneName = deviceMarketName(context)
         }
         refresh()
 
@@ -135,18 +138,41 @@ internal fun rememberAndroidAudioOutputs(): List<AudioOutputDevice> {
     // has a row for — early in the service's life, before anything has been
     // resolved once, [pipelineActiveId] is null and the list keeps the answer
     // [AudioRouting.outputs] already marked.
-    return remember(outputs, pipelineActiveId) {
+    return remember(outputs, pipelineActiveId, phoneName) {
         if (pipelineActiveId != null && outputs.any { it.id == pipelineActiveId }) {
             outputs.map { it.copy(isActive = it.id == pipelineActiveId) }
         } else {
             outputs
-        }.map { it.toOutputDevice() }
+        }.map { it.toOutputDevice(phoneName) }
     }
 }
 
-private fun AudioRouting.Device.toOutputDevice() = AudioOutputDevice(
+private fun deviceMarketName(context: Context): String {
+    val globalName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+        runCatching {
+            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        }.getOrNull()?.trim().orEmpty()
+    } else {
+        ""
+    }
+    if (globalName.isNotBlank()) return globalName
+    val bluetoothName = runCatching {
+        Settings.Secure.getString(context.contentResolver, "bluetooth_name")
+    }.getOrNull()?.trim().orEmpty()
+    if (bluetoothName.isNotBlank()) return bluetoothName
+    val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+    val model = Build.MODEL.orEmpty().trim()
+    return when {
+        model.isBlank() -> manufacturer
+        manufacturer.isBlank() -> model
+        model.startsWith(manufacturer, ignoreCase = true) -> model
+        else -> "${manufacturer.replaceFirstChar { it.uppercaseChar() }} $model"
+    }
+}
+
+private fun AudioRouting.Device.toOutputDevice(phoneName: String) = AudioOutputDevice(
     id = id,
-    name = name,
+    name = if (kind == AudioRouting.Kind.PHONE && name.isBlank()) phoneName else name,
     kind = when (kind) {
         AudioRouting.Kind.PHONE -> AudioOutputKind.PHONE
         AudioRouting.Kind.WIRED -> AudioOutputKind.WIRED

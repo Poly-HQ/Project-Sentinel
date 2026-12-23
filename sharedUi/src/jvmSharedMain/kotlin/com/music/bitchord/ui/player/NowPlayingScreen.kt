@@ -1956,8 +1956,6 @@ fun NowPlayingScreen(
                 contentAlignment = Alignment.TopCenter,
             ) {
                 OutputCaption(
-                    accountName = accountName,
-                    onOpenOutput = openAudioOutput,
                     onOpenMembers = openListenTogetherMembers,
                 )
             }
@@ -1979,7 +1977,6 @@ fun NowPlayingScreen(
                 hazeState = playerHaze,
                 accountName = accountName,
                 onDismiss = { showAudioOutput = false },
-                onOpenPipeline = { showAudioPipeline = true },
                 onOpenCast = { showCast = true },
             )
         }
@@ -2706,6 +2703,9 @@ fun NowPlayingScreen(
                                     trackKey = song.videoId,
                                     playhead = lyricsPlayhead,
                                     looking = !lyricsUnavailable,
+                                    author = song.artist,
+                                    lyricsSource = lyricsSource,
+                                    onProviderClick = { showLyricsProviders = true },
                                     isPlaying = isPlaying && position.advancing,
                                     onSeekToLine = seekToLyric,
                                     controlsOpen = true,
@@ -4415,6 +4415,9 @@ fun NowPlayingScreen(
                                         picked = lyricPicker.picks,
                                         onPickLine = lyricPicker.pick,
                                         onTogglePick = lyricPicker.toggle,
+                                        author = song.artist,
+                                        lyricsSource = lyricsSource,
+                                        onProviderClick = { showLyricsProviders = true },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -4642,16 +4645,6 @@ fun NowPlayingScreen(
                             // the queue behind it the same way the "Up next" glyph
                             // closes lyrics behind the queue.
                             onClick = openLyrics,
-                        )
-                    }
-                    if (lyricsOpen) {
-                        LyricsStatusWithChange(
-                            status = lyricsTranslation.status,
-                            onStatusClick = { showLyricsProviders = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .offset(y = 6.dp)
-                                .padding(vertical = 4.dp),
                         )
                     }
                     }

@@ -22,7 +22,11 @@ import com.music.bitchord.playback.PlaybackPosition
 import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 
 import org.jetbrains.compose.resources.DrawableResource
 import androidx.compose.animation.animateContentSize
@@ -69,11 +73,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,6 +93,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -740,30 +747,50 @@ internal val VOLUME_ROW_HEIGHT = 32.dp
 /** The volume bar between its two speaker glyphs. */
 @Composable
 internal fun VolumeRow(
-    /**
-     * Read inside the row, so the level's tween recomposes the row alone rather
-     * than the whole player around it.
-     */
     value: () -> Float,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
     val chrome = LocalPlayerChrome.current
+    val haptics = rememberHaptics()
+    val current = value()
+    var volumeBeforeMute by remember { mutableFloatStateOf(current.takeIf { it > 0f } ?: 0.5f) }
+    LaunchedEffect(current) {
+        if (current > 0f) volumeBeforeMute = current
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.AutoMirrored.Rounded.VolumeDown,
+            if (current > 0f) Icons.AutoMirrored.Rounded.VolumeDown else Icons.AutoMirrored.Rounded.VolumeOff,
             contentDescription = null,
             tint = if (chrome) brightRowInk() else chromeWhite(0.5f),
-            modifier = Modifier.size(20.dp).brightRowChrome(chrome),
+            modifier = Modifier
+                .size(20.dp)
+                .brightRowChrome(chrome)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    haptics.play(Haptic.Select)
+                    if (current > 0f) {
+                        volumeBeforeMute = current
+                        onValueChange(0f)
+                    } else {
+                        onValueChange(volumeBeforeMute.coerceIn(0.15f, 1f))
+                    }
+                    onValueChangeFinished()
+                },
         )
         Spacer(Modifier.width(10.dp))
         val ink = sliderInk()
         ThinSlider(
-            value = value(),
-            onValueChange = onValueChange,
+            value = current,
+            onValueChange = {
+                if (it > 0f) volumeBeforeMute = it
+                onValueChange(it)
+            },
             onValueChangeFinished = onValueChangeFinished,
             idleHeight = 6.dp,
             activeHeight = 10.dp,
@@ -1554,6 +1581,7 @@ private fun OutputPartyPill(
             contentDescription = stringResource(Res.string.audio_output),
             onClick = onOutput,
             vibrant = true,
+            animateIconPop = true,
         )
         return
     }
@@ -1564,6 +1592,7 @@ private fun OutputPartyPill(
             contentDescription = stringResource(Res.string.audio_output),
             onClick = onOutput,
             vibrant = true,
+            animateIconPop = true,
         )
         PillDivider()
         PillSegment(
@@ -1607,17 +1636,12 @@ private fun rememberOutputGlyph(): OutputGlyph {
         cast.connectedName != null -> OutputGlyph(Icons.Rounded.CastConnected, PILL_OUTPUT_WIDE_SIZE)
         watch.active -> OutputGlyph(Icons.Rounded.Watch, PILL_OUTPUT_TALL_SIZE)
         else -> when (active?.kind) {
-            // No active row is the phone too — the caption under the pill
-            // says "This phone" in the same case. AirPlay rather than a phone:
-            // on the phone itself the button's job is to send it elsewhere.
-            null, AudioOutputKind.PHONE -> OutputGlyph(BitChordIcons.AirPlay, PILL_OUTPUT_AIRPLAY_SIZE)
+            null, AudioOutputKind.PHONE -> OutputGlyph(Icons.Rounded.PhoneAndroid, 21.dp)
             AudioOutputKind.BLUETOOTH -> when (active.form) {
                 BluetoothForm.BUDS -> OutputGlyph(vectorResource(Res.drawable.ic_output_buds), PILL_OUTPUT_BUDS_SIZE)
-                BluetoothForm.SPEAKER -> OutputGlyph(vectorResource(Res.drawable.ic_output_speaker))
+                BluetoothForm.HEADPHONES -> OutputGlyph(Icons.Rounded.Headphones)
+                BluetoothForm.SPEAKER, BluetoothForm.UNKNOWN -> OutputGlyph(vectorResource(Res.drawable.ic_output_speaker))
                 BluetoothForm.CAR -> OutputGlyph(Icons.Rounded.DirectionsCar)
-                // Headphones doubles as the neutral "some audio device" glyph:
-                // a device that won't say what it is gets that, not a guess.
-                BluetoothForm.HEADPHONES, BluetoothForm.UNKNOWN -> OutputGlyph(Icons.Rounded.Headphones)
             }
             AudioOutputKind.WIRED, AudioOutputKind.USB -> OutputGlyph(Icons.Rounded.Headphones)
             AudioOutputKind.HDMI -> OutputGlyph(Icons.Rounded.Tv, PILL_OUTPUT_WIDE_SIZE)
@@ -1650,10 +1674,9 @@ private fun PillSegment(
     loading: Boolean = false,
     /** See [BottomGlyph], where the same window means the same thing. */
     tapWindowMs: Long = 0L,
-    /** Per-segment override — see [OutputPartyPill]'s three-up capsule. */
     width: Dp = PILL_SEGMENT_WIDTH,
-    /** See [BottomGlyph], where the same flag means the same thing. */
     vibrant: Boolean = false,
+    animateIconPop: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val lastTap = remember { mutableLongStateOf(-tapWindowMs) }
@@ -1700,19 +1723,25 @@ private fun PillSegment(
                 )
             } else if (icon != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // The size travels with the icon, so the outgoing glyph
-                    // fades at its own size rather than the incoming one's.
-                    Crossfade(
-                        targetState = icon to iconSize,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "pillSegmentIcon",
-                    ) { (currentIcon, currentSize) ->
-                        Icon(
-                            imageVector = currentIcon,
-                            contentDescription = null,
+                    if (animateIconPop) {
+                        PopTransitionIcon(
+                            icon = icon,
+                            iconSize = iconSize,
                             tint = tint,
-                            modifier = Modifier.size(currentSize),
                         )
+                    } else {
+                        Crossfade(
+                            targetState = icon to iconSize,
+                            animationSpec = tween(durationMillis = 200),
+                            label = "pillSegmentIcon",
+                        ) { (currentIcon, currentSize) ->
+                            Icon(
+                                imageVector = currentIcon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(currentSize),
+                            )
+                        }
                     }
                     if (trailingLabel != null) {
                         Spacer(Modifier.width(4.dp))
@@ -1748,48 +1777,25 @@ private fun PillSegment(
  */
 @Composable
 internal fun OutputCaption(
-    accountName: String?,
-    onOpenOutput: () -> Unit,
-    /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
 ) {
     val badge = rememberPartyBadge()
-    val outputName = rememberAudioOutputName(accountName)
-    val outputFormat by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
-    // The shine means one thing: the DAC has this track to itself, bit-perfect
-    // or at the most the DAC can take. Anything weaker — a hi-res stream on a
-    // float-capable route — still passes through Android's mixer, which may
-    // resample it, so it no longer earns the same mark.
-    // The host's first name, exactly as the output line already shortens the
-    // account's — "Kushagra's Jam" alongside "Kushagra's Phone".
+    if (!badge.inParty) return
     val jamName = badge.hostFirstName
         ?.let { stringResource(Res.string.listen_together_jam, it) }
         ?: stringResource(Res.string.listen_together_jam_unnamed)
-    val captionModifier = Modifier
-        .fillMaxWidth(0.65f)
-        .additiveChrome(LocalPlayerChrome.current)
-        .clickable { if (badge.inParty) onOpenMembers() else onOpenOutput() }
-    if (!badge.inParty && (outputFormat.bitPerfect || outputFormat.dacLimited)) {
-        ShimmerText(
-            text = outputName,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            ),
-            modifier = captionModifier,
-        )
-    } else {
-        Text(
-            text = if (badge.inParty) jamName else outputName,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = chromeWhite(0.55f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = captionModifier,
-        )
-    }
+    Text(
+        text = jamName,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+        color = chromeWhite(0.55f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth(0.65f)
+            .additiveChrome(LocalPlayerChrome.current)
+            .clickable { onOpenMembers() },
+    )
 }
 
 /** The three fields of a party the player draws — see [OutputPartyPill]. */
@@ -1847,6 +1853,53 @@ private fun rememberPartyBadge(): PartyBadge {
 }
 
 @Composable
+private fun PopTransitionIcon(
+    icon: ImageVector,
+    iconSize: Dp,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    if (reduceAnimation) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = modifier.size(iconSize),
+        )
+        return
+    }
+    AnimatedContent(
+        targetState = icon to iconSize,
+        transitionSpec = {
+            (fadeIn(tween(durationMillis = 220, delayMillis = 60, easing = FastOutSlowInEasing)) +
+                scaleIn(
+                    initialScale = 0.5f,
+                    animationSpec = spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                )) togetherWith (
+                fadeOut(tween(durationMillis = 130, easing = FastOutSlowInEasing)) +
+                    scaleOut(
+                        targetScale = 0.5f,
+                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    )
+                )
+        },
+        contentAlignment = Alignment.Center,
+        label = "outputGlyphPop",
+    ) { (currentIcon, currentSize) ->
+        Icon(
+            imageVector = currentIcon,
+            contentDescription = null,
+            tint = tint,
+            modifier = modifier.size(currentSize),
+        )
+    }
+}
+
+@Composable
 private fun BottomGlyph(
     icon: ImageVector?,
     contentDescription: String,
@@ -1855,18 +1908,11 @@ private fun BottomGlyph(
     haptic: Haptic = Haptic.Tap,
     label: String? = null,
     iconSize: Dp = BOTTOM_ICON_SIZE,
-    /**
-     * Shortest gap between taps that both reach [onClick]. A tap inside the
-     * window of the last one is dropped whole — haptic included, so a swallowed
-     * tap doesn't buzz as though something happened. The default lets every tap
-     * through: only the glyphs whose work is too heavy to repeat at finger speed
-     * ask for a window.
-     */
     tapWindowMs: Long = 0L,
-    /** Dodged rather than added, for the bottom row's glyphs — see [vibrantChrome]. */
     vibrant: Boolean = false,
     statusDescription: String? = null,
     blendInParent: Boolean = false,
+    animateIconPop: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     // Read only from the click handler, never during composition, so writing it
@@ -1943,12 +1989,21 @@ private fun BottomGlyph(
             else -> Modifier.additiveChrome(chrome)
         }
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(iconSize).then(glyphChrome),
-            )
+            if (animateIconPop) {
+                PopTransitionIcon(
+                    icon = icon,
+                    iconSize = iconSize,
+                    tint = tint,
+                    modifier = glyphChrome,
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize).then(glyphChrome),
+                )
+            }
         } else if (label != null) {
             Text(
                 text = label,

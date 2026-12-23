@@ -1821,12 +1821,10 @@ internal fun LyricsPanel(
     onPickLine: (Int) -> Unit = {},
     /** Tap while picking: add or drop that line. */
     onTogglePick: (Int) -> Unit = {},
-    /**
-     * Holds the sung line in the middle of the panel rather than at its top.
-     * For the wide layouts — TV, landscape, tablet — where a column of lyrics
-     * read from its top edge leaves most of the screen below the words.
-     */
     centerFocus: Boolean = false,
+    author: String = "",
+    lyricsSource: LyricsSource? = null,
+    onProviderClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val panelPlaying = isPlaying && active
@@ -2567,6 +2565,79 @@ internal fun LyricsPanel(
                 }
             }
         }
+        item(key = "lyrics-credits-footer") {
+            LyricsCreditsFooter(
+                author = author,
+                lyricsSource = lyricsSource,
+                onProviderClick = onProviderClick,
+            )
+        }
+    }
+}
+
+private fun lyricsProviderCredit(source: LyricsSource): String = when (source) {
+    LyricsSource.LRC_RED,
+    LyricsSource.BINI_LYRICS,
+    LyricsSource.BETTER_LYRICS,
+    -> "Apple Music / ${source.label}"
+    else -> source.label
+}
+
+@Composable
+private fun LyricsCreditsFooter(
+    author: String,
+    lyricsSource: LyricsSource?,
+    onProviderClick: (() -> Unit)?,
+) {
+    val cleanAuthor = author.trim()
+    val providerLine = lyricsSource?.let {
+        stringResource(Res.string.lyrics_by, lyricsProviderCredit(it))
+    } ?: stringResource(Res.string.lyrics_saved_with_download)
+    if (cleanAuthor.isBlank() && providerLine.isBlank()) return
+    val haptics = rememberHaptics()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = GLOW_ROOM, end = GLOW_ROOM, top = 36.dp, bottom = 12.dp)
+            .then(
+                if (onProviderClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        haptics.play(Haptic.Select)
+                        onProviderClick()
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (cleanAuthor.isNotBlank()) {
+            Text(
+                text = "Author $cleanAuthor",
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                ),
+                color = Color.White.copy(alpha = 0.50f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = providerLine,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.sp,
+            ),
+            color = Color.White.copy(alpha = 0.42f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -3412,10 +3483,10 @@ internal fun rememberLyricsTranslation(
             stringResource(Res.string.lyrics_already_in_language, translationLanguageName)
         romanizationState is LyricsTranslationUiState.SameLanguage ->
             stringResource(Res.string.lyrics_already_romanized)
-        lyricsSource != null -> stringResource(Res.string.lyrics_by, lyricsSource.label)
+        lyricsSource != null -> ""
         lyricsUnavailable -> stringResource(Res.string.no_lyrics_found)
         lyrics.isNullOrEmpty() -> loadingText
-        else -> stringResource(Res.string.lyrics_saved_with_download)
+        else -> ""
     }
 
     return LyricsTranslationUi(

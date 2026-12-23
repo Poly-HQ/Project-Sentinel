@@ -18,18 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.DirectionsCar
-import androidx.compose.material.icons.rounded.Earbuds
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Watch
@@ -50,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import org.jetbrains.compose.resources.stringResource
+import org.jetbrains.compose.resources.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,7 +85,6 @@ internal fun AudioOutputSheet(
     hazeState: HazeState,
     accountName: String?,
     onDismiss: () -> Unit,
-    onOpenPipeline: () -> Unit,
     onOpenCast: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -95,7 +92,6 @@ internal fun AudioOutputSheet(
     val cast by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
     val watch by PlayerPlatform.host.watchOutput.collectAsStateWithLifecycle()
     val pcs by PlayerPlatform.host.connectOutputs.collectAsStateWithLifecycle()
-    // A watch comes and goes; ask again each time the drawer opens.
     LaunchedEffect(Unit) { PlayerPlatform.host.refreshWatchOutput() }
 
     PlayerDrawer(
@@ -104,10 +100,6 @@ internal fun AudioOutputSheet(
         onDismiss = onDismiss,
         modifier = modifier,
     ) {
-        // Flat, with the playing one marked, rather than folded behind a
-        // chevron. There are two outputs on a phone most of the time; one
-        // of them is the answer and the other is the only alternative, so a
-        // disclosure control costs a tap to reveal a single row.
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -119,15 +111,9 @@ internal fun AudioOutputSheet(
                     onSelect = { PlayerPlatform.host.selectAudioOutput(device.id) },
                 )
             }
-            // One more place to send the music, listed with the others. The
-            // receivers behind it are chosen in a popup of their own — there
-            // can be any number of them, and they come and go while it is open.
-            // The watch, when one with BitChord on it is in reach: picked
-            // directly, since there is only ever the one.
             if (watch.available || watch.active) {
                 WatchRow(watch = watch, onClick = { PlayerPlatform.host.selectWatchOutput() })
             }
-            // BitChord on a PC on this network, by the PC's own name.
             pcs.forEach { pc ->
                 ConnectRow(pc = pc, onClick = { PlayerPlatform.host.selectConnectOutput(pc.id) })
             }
@@ -136,77 +122,6 @@ internal fun AudioOutputSheet(
 
         Spacer(Modifier.height(10.dp))
         VolumeRow(routeKey = outputs)
-
-        Spacer(Modifier.height(6.dp))
-        AudioPipelineRow(onClick = onOpenPipeline)
-    }
-}
-
-/**
- * Drills into [com.music.bitchord.ui.components.AudioPipelineDialog] — the
- * subtitle is the negotiated output itself, read live off
- * [AudioOutputStatus], so the row states what's actually leaving the phone
- * before anyone taps in for the rest of the chain.
- */
-@Composable
-private fun AudioPipelineRow(onClick: () -> Unit) {
-    val haptics = rememberHaptics()
-    val outputFormat by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
-    val subtitle = outputFormat.summary
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(ROW_SHAPE)
-            .background(Color.White.copy(alpha = 0.05f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                haptics.play(Haptic.Select)
-                onClick()
-            }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = stringResource(Res.string.audio_pipeline),
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.White.copy(alpha = 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.55f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.35f),
-            modifier = Modifier.size(20.dp),
-        )
     }
 }
 
@@ -410,6 +325,7 @@ private fun OutputRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val rowIcon = iconFor(device)
         Box(
             modifier = Modifier
                 .size(40.dp)
@@ -418,10 +334,10 @@ private fun OutputRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = iconFor(device),
+                imageVector = rowIcon.icon,
                 contentDescription = null,
                 tint = Color.White.copy(alpha = if (active) 1f else 0.7f),
-                modifier = Modifier.size(21.dp),
+                modifier = Modifier.size(rowIcon.size),
             )
         }
         Spacer(Modifier.width(13.dp))
@@ -471,16 +387,20 @@ private fun OutputRow(
  */
 @Composable
 private fun VolumeRow(routeKey: Any) {
+    val haptics = rememberHaptics()
     val system = PlayerPlatform.host.volume
     val systemLevel by system.level.collectAsStateWithLifecycle()
     var level by remember(system) { mutableFloatStateOf(systemLevel) }
+    var volumeBeforeMute by remember(system) {
+        mutableFloatStateOf(systemLevel.takeIf { it > 0f } ?: DEFAULT_UNMUTE_LEVEL)
+    }
     var dragging by remember { mutableStateOf(false) }
 
-    // The hardware keys move the system level; follow it, but never over a
-    // finger: the listener's own drag is the one source of truth this must
-    // not fight.
     LaunchedEffect(systemLevel) {
-        if (!dragging) level = systemLevel
+        if (!dragging) {
+            level = systemLevel
+            if (systemLevel > 0f) volumeBeforeMute = systemLevel
+        }
     }
 
     LaunchedEffect(routeKey) {
@@ -493,23 +413,44 @@ private fun VolumeRow(routeKey: Any) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ROW_SHAPE)
-            .background(Color.White.copy(alpha = 0.05f))
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = if (level > 0f) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.6f),
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    haptics.play(Haptic.Select)
+                    if (level > 0f) {
+                        volumeBeforeMute = level
+                        level = 0f
+                        system.set(0f)
+                    } else {
+                        val restored = volumeBeforeMute.coerceIn(MIN_UNMUTE_LEVEL, 1f)
+                        level = restored
+                        system.set(restored)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (level > 0f) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.size(21.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
         ThinSlider(
             value = level,
             onValueChange = {
                 dragging = true
                 level = it
+                if (it > 0f) volumeBeforeMute = it
                 system.set(it)
             },
             onValueChangeFinished = { dragging = false },
@@ -520,22 +461,24 @@ private fun VolumeRow(routeKey: Any) {
     }
 }
 
-private fun iconFor(device: AudioOutputDevice): ImageVector = when (device.kind) {
-    AudioOutputKind.PHONE -> Icons.Rounded.PhoneAndroid
-    AudioOutputKind.WIRED -> Icons.Rounded.Headphones
-    AudioOutputKind.USB -> Icons.Rounded.Usb
-    // The same reading the output pill draws — see AudioOutputDevice.form.
+private data class OutputRowIcon(val icon: ImageVector, val size: Dp = 21.dp)
+
+@Composable
+private fun iconFor(device: AudioOutputDevice): OutputRowIcon = when (device.kind) {
+    AudioOutputKind.PHONE -> OutputRowIcon(Icons.Rounded.PhoneAndroid)
+    AudioOutputKind.WIRED -> OutputRowIcon(Icons.Rounded.Headphones)
+    AudioOutputKind.USB -> OutputRowIcon(Icons.Rounded.Usb)
     AudioOutputKind.BLUETOOTH -> when (device.form) {
-        BluetoothForm.BUDS -> Icons.Rounded.Earbuds
-        BluetoothForm.HEADPHONES -> Icons.Rounded.Headphones
-        BluetoothForm.SPEAKER -> Icons.Rounded.Speaker
-        BluetoothForm.CAR -> Icons.Rounded.DirectionsCar
-        BluetoothForm.UNKNOWN -> Icons.Rounded.Bluetooth
+        BluetoothForm.BUDS -> OutputRowIcon(vectorResource(Res.drawable.ic_output_buds), 25.dp)
+        BluetoothForm.HEADPHONES -> OutputRowIcon(Icons.Rounded.Headphones)
+        BluetoothForm.SPEAKER, BluetoothForm.UNKNOWN -> OutputRowIcon(vectorResource(Res.drawable.ic_output_speaker))
+        BluetoothForm.CAR -> OutputRowIcon(Icons.Rounded.DirectionsCar)
     }
-    AudioOutputKind.HDMI -> Icons.Rounded.Tv
-    AudioOutputKind.OTHER -> Icons.Rounded.Speaker
+    AudioOutputKind.HDMI -> OutputRowIcon(Icons.Rounded.Tv)
+    AudioOutputKind.OTHER -> OutputRowIcon(vectorResource(Res.drawable.ic_output_speaker))
 }
 
-/** How many times the level is re-read after a route change, and how far apart. */
+private const val DEFAULT_UNMUTE_LEVEL = 0.5f
+private const val MIN_UNMUTE_LEVEL = 0.15f
 private const val VOLUME_REREADS = 4
 private const val VOLUME_REREAD_GAP_MS = 250L

@@ -221,18 +221,21 @@ object AudioRouting {
      * output rather than guessing buds at a speaker.
      */
     private fun formOf(info: AudioDeviceInfo, name: String): Form {
-        when (info.type) {
-            AudioDeviceInfo.TYPE_BLE_SPEAKER -> return Form.SPEAKER
-            AudioDeviceInfo.TYPE_HEARING_AID -> return Form.BUDS
+        if (info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) return Form.SPEAKER
+        if (isBudName(name)) return Form.BUDS
+        formFromName(name)?.let { return it }
+        formFromClass(info)?.let { return it }
+        return when (info.type) {
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_HEARING_AID,
+            -> Form.HEADPHONES
+            else -> Form.SPEAKER
         }
-        return formFromName(name) ?: formFromClass(info) ?: Form.UNKNOWN
     }
 
     @Suppress("DEPRECATION", "MissingPermission")
     private fun formFromClass(info: AudioDeviceInfo): Form? {
         if (Build.VERSION.SDK_INT < 28) return null
-        // From Android 14 an app without BLUETOOTH_CONNECT gets an anonymised
-        // address here, which this check turns away.
         val address = info.address.takeIf { BluetoothAdapter.checkBluetoothAddress(it) } ?: return null
         val deviceClass = runCatching {
             BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(address)?.bluetoothClass?.deviceClass
@@ -240,8 +243,8 @@ object AudioRouting {
         return when (deviceClass) {
             BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET,
             BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE,
-            -> Form.BUDS
-            BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> Form.HEADPHONES
+            BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES,
+            -> Form.HEADPHONES
             BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
             BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO,
             BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
@@ -252,40 +255,34 @@ object AudioRouting {
         }
     }
 
-    /**
-     * The name, matched against product lines whose shape is not in doubt.
-     * Worn things are checked first, so "Echo Buds" or "SoundLink Flex
-     * headphones" land on the head rather than the shelf.
-     */
+    private fun isBudName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.isNotBlank() && ("earbud" in lower || "bud" in lower)
+    }
+
     internal fun formFromName(name: String): Form? {
         val lower = name.lowercase()
         if (lower.isBlank()) return null
         fun matches(words: List<String>) = words.any { it in lower }
         return when {
+            isBudName(lower) -> Form.BUDS
             matches(HEADPHONE_NAMES) -> Form.HEADPHONES
-            matches(BUDS_NAMES) -> Form.BUDS
             matches(SPEAKER_NAMES) -> Form.SPEAKER
             else -> null
         }
     }
 
     private val HEADPHONE_NAMES = listOf(
-        "headphone", "airpods max", "wh-", "qc35", "qc45",
-        "quietcomfort ultra headphones", "momentum 4", "studio pro", "solo", "major iv",
-        "major v", "monitor ii",
-    )
-
-    private val BUDS_NAMES = listOf(
-        "buds", "airpods", "pods", "earbud", "earphone", "wf-", "tws", "liberty",
-        "freebuds", "nothing ear", "jabra elite", "motif", "minor iv", "earfun",
+        "headphone", "earphone", "headset", "airpods", "pods", "wh-", "wf-", "tws",
+        "qc35", "qc45", "quietcomfort", "momentum", "studio pro", "solo", "major iv",
+        "major v", "monitor ii", "nothing ear", "jabra elite", "liberty", "earfun",
+        "motif", "minor iv",
     )
 
     private val SPEAKER_NAMES = listOf(
         "speaker", "soundbar", "sound bar",
-        // Marshall
         "emberton", "kilburn", "stanmore", "acton", "woburn", "middleton", "willen", "tufton",
         "stockwell", "uxbridge",
-        // JBL, UE, Bose, Sony, Anker, Tribit, Beats, Sonos and the rest
         "jbl flip", "jbl charge", "jbl go", "jbl clip", "jbl xtreme", "jbl boombox",
         "jbl pulse", "partybox", "wonderboom", "megaboom", "boom 3", "everboom", "hyperboom",
         "soundlink", "srs-", "ult field", "soundcore motion", "soundcore flare",
