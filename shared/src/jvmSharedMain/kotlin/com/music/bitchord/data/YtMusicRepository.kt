@@ -414,6 +414,21 @@ object YtMusicRepository {
      * field's typeahead. Unfiltered on purpose: a suggestion is a query, and
      * which tab it is then run against is the user's to pick afterwards.
      */
+    data class SuggestBundle(
+        val suggestions: List<String>,
+        val entities: List<SearchResult>,
+    )
+
+    suspend fun searchSuggestBundle(input: String): Result<SuggestBundle> =
+        call("suggestBundle") {
+            val response = Innertube.searchSuggestions(input)
+            SuggestBundle(
+                suggestions = InnertubeParser.parseSearchSuggestions(response),
+                entities = InnertubeParser.parseSearchSuggestionEntities(response)
+                    .distinctBy { it.identityKey() },
+            )
+        }
+
     suspend fun searchSuggestions(input: String): Result<List<String>> =
         call("suggest") {
             InnertubeParser.parseSearchSuggestions(Innertube.searchSuggestions(input))

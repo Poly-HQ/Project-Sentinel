@@ -192,18 +192,20 @@ object InnertubeParser {
         // than link to an empty page.
         if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
 
+        val type = when {
+            "ALBUM" in pageType -> BrowseType.ALBUM
+            "ARTIST" in pageType -> BrowseType.ARTIST
+            "PLAYLIST" in pageType -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
         return BrowseItem(
             browseId = browseId,
             title = title,
             subtitle = subtitle,
             thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
                 .o("thumbnail").a("thumbnails").best(),
-            type = when {
-                "ALBUM" in pageType -> BrowseType.ALBUM
-                "ARTIST" in pageType -> BrowseType.ARTIST
-                "PLAYLIST" in pageType -> BrowseType.PLAYLIST
-                else -> BrowseType.OTHER
-            },
+            type = type,
+            isVerified = renderer.hasVerifiedBadge() || (type == BrowseType.ARTIST && pageType == "MUSIC_PAGE_TYPE_ARTIST"),
         )
     }
 
@@ -1000,18 +1002,20 @@ object InnertubeParser {
         val subtitle = renderer.o("subtitle").runs()
         if (VIDEO_WORD.containsMatchIn(title) || VIDEO_WORD.containsMatchIn(subtitle)) return null
 
+        val type = when {
+            "ALBUM" in pageType -> BrowseType.ALBUM
+            "ARTIST" in pageType -> BrowseType.ARTIST
+            "PLAYLIST" in pageType -> BrowseType.PLAYLIST
+            else -> BrowseType.OTHER
+        }
         return BrowseItem(
             browseId = browseId,
             title = title,
             subtitle = subtitle,
             thumbnailUrl = renderer.o("thumbnail").o("musicThumbnailRenderer")
                 .o("thumbnail").a("thumbnails").best(),
-            type = when {
-                "ALBUM" in pageType -> BrowseType.ALBUM
-                "ARTIST" in pageType -> BrowseType.ARTIST
-                "PLAYLIST" in pageType -> BrowseType.PLAYLIST
-                else -> BrowseType.OTHER
-            },
+            type = type,
+            isVerified = renderer.hasVerifiedBadge() || (type == BrowseType.ARTIST && pageType == "MUSIC_PAGE_TYPE_ARTIST"),
         )
     }
 
@@ -1835,7 +1839,6 @@ object InnertubeParser {
      */
     private val NOT_EDITABLE = listOf("LM", "SE", "RD", "OLAK", "MPRE")
 
-    /** YouTube nests this badge differently across search, album and queue renderers. */
     private fun JsonElement?.hasExplicitBadge(): Boolean? =
         true.takeIf {
             when (this) {
@@ -1845,6 +1848,21 @@ object InnertubeParser {
                 null -> false
             }
         }
+
+    private fun JsonElement?.hasVerifiedBadge(): Boolean = when (this) {
+        is JsonPrimitive -> contentOrNull in VERIFIED_BADGE_ICONS
+        is JsonArray -> any { it.hasVerifiedBadge() }
+        is JsonObject -> values.any { it.hasVerifiedBadge() }
+        null -> false
+    }
+
+    private val VERIFIED_BADGE_ICONS = setOf(
+        "MUSIC_OFFICIAL_ARTIST",
+        "OFFICIAL_ARTIST_BADGE",
+        "CHECK_CIRCLE_THICK",
+        "CHECK_CIRCLE",
+        "VERIFIED",
+    )
 
     private val DURATION = Regex("""\d+:\d{2}""")
     /** One unit of an episode's runtime — "2 hr", "43 min", "10 sec". */

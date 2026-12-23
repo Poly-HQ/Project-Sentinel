@@ -449,6 +449,7 @@ data class BrowseItem(
     val subtitle: String,
     val thumbnailUrl: String?,
     val type: BrowseType,
+    val isVerified: Boolean = false,
 )
 
 /** Search rows are heterogeneous once filters other than "Songs" are used. */
@@ -471,6 +472,7 @@ enum class SearchFilter(
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQChAFEAMQBA=="),
     ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA=="),
     PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA=="),
+    LYRICS("Lyrics", null),
     LIBRARY("Library", "agIYBA==", requiresAuth = true);
 }
 

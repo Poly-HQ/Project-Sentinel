@@ -14,6 +14,7 @@ import com.music.bitchord.auth.adjacentProfile
 import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.LikeState
+import com.music.bitchord.data.SearchLinkResolver
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.TopPicks
 import com.music.bitchord.data.AppleArtistPhotos
@@ -352,7 +353,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private val searchCache = LruCache<String, SearchCacheEntry>(SEARCH_CACHE_ENTRIES)
+    private val suggestCache = LruCache<String, YtMusicRepository.SuggestBundle>(SUGGEST_CACHE_ENTRIES)
+    private val linkCache = LruCache<String, List<SearchResult>>(LINK_CACHE_ENTRIES)
     private var searchSession: SearchSession? = null
+    @Volatile
+    private var typeaheadForInput: String = ""
 
     /** Synced lyrics for whatever is playing; null while unknown or absent. */
     private val _lyrics = MutableStateFlow<List<LyricLine>?>(null)
@@ -2424,25 +2429,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _query.value = newValue
         if (newValue.isBlank()) {
             searchSubmitted = false
+            typeaheadForInput = ""
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
             _results.value = null
             addonSearchJob?.cancel()
             _addonResults.value = null
-            // The list is about to switch from search results to recent
-            // searches (or the empty state) — without this it can keep
-            // whatever scroll offset the results list was left at, landing
-            // the new, much shorter list somewhere other than the top.
             _searchScrollReset.value += 1
             return
         }
-        // Reset the submission gate so typeahead pipelines fire again.
         searchSubmitted = false
-        // The Library source answers from the device on every keystroke (see
-        // [libraryResults]); YouTube's completions have nothing to add to it.
         if (_searchSource.value != SearchSource.YOUTUBE) return
-        // While typing, surface text completions — the pipeline already feeds
-        // them through [suggestRequests] and publishes results via typeahead.
+        val trimmed = newValue.trim()
+        if (SearchLinkResolver.isLink(trimmed)) {
+            _suggestions.value = listOf(trimmed)
+            val cachedLink = linkCache.get(trimmed)
+            if (cachedLink != null) {
+                typeaheadForInput = trimmed
+                _typeaheadResults.value = cachedLink.take(TYPEAHEAD_MAX_RESULTS)
+            }
+            suggestRequests.tryEmit(newValue)
+            return
+        }
+        val cachedSuggest = suggestCache.get(trimmed.lowercase())
+        if (cachedSuggest != null) {
+            _suggestions.value = listOf(newValue) +
+                cachedSuggest.suggestions.filterNot { it.equals(newValue, ignoreCase = true) }
+            if (cachedSuggest.entities.isNotEmpty()) {
+                typeaheadForInput = trimmed
+                _typeaheadResults.value = cachedSuggest.entities.take(TYPEAHEAD_MAX_RESULTS)
+            }
+        }
         suggestRequests.tryEmit(newValue)
     }
 
@@ -2624,18 +2641,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun startSearchPipeline() = viewModelScope.launch {
         searchRequests
             .collectLatest { request ->
-                val key = cacheKey(request.query, request.filter)
-                // Something to look at immediately: the exact answer if this
-                // query has been run before, otherwise the closest earlier
-                // one. Only fall back to a spinner with neither.
+                val trimmedQuery = request.query.trim()
+                val key = cacheKey(trimmedQuery, request.filter)
                 val exact = searchCache.get(key)
-                val cached = exact?.rows ?: prefixMatch(request.query, request.filter)
-                _results.value = cached?.let { UiState.Success(it) } ?: UiState.Loading
-                // An explicit submit still has to reach the server even when
-                // the same query is cached: that call is what records it in
-                // the account's history.
+                val cached = exact?.rows ?: prefixMatch(trimmedQuery, request.filter)
+                val seededTypeahead = if (
+                    cached == null &&
+                    _typeaheadResults.value.isNotEmpty() &&
+                    typeaheadForInput.equals(trimmedQuery, ignoreCase = true)
+                ) {
+                    _typeaheadResults.value
+                } else {
+                    null
+                }
+                _results.value = (cached ?: seededTypeahead)?.let { UiState.Success(it) } ?: UiState.Loading
                 if (exact != null && !request.refresh) {
                     searchSession = SearchSession(key, request.requestId, request.filter, exact.continuation)
+                    return@collectLatest
+                }
+
+                if (SearchLinkResolver.isLink(trimmedQuery)) {
+                    val resolved = linkCache.get(trimmedQuery)
+                        ?: SearchLinkResolver.resolve(trimmedQuery).also {
+                            if (it.isNotEmpty()) linkCache.put(trimmedQuery, it)
+                        }
+                    if (request.requestId != newestRequestId.get()) return@collectLatest
+                    _results.value = published(
+                        YtMusicRepository.SearchPage(resolved, continuation = null),
+                        key,
+                        request.requestId,
+                    )
+                    return@collectLatest
+                }
+
+                if (request.filter == SearchFilter.LYRICS || SearchLinkResolver.isExplicitLyricsQuery(trimmedQuery)) {
+                    val lyricRows = SearchLinkResolver.searchByLyrics(trimmedQuery)
+                    if (request.requestId != newestRequestId.get()) return@collectLatest
+                    _results.value = published(
+                        YtMusicRepository.SearchPage(lyricRows, continuation = null),
+                        key,
+                        request.requestId,
+                    )
                     return@collectLatest
                 }
 
@@ -2644,25 +2690,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@collectLatest
                 }
 
-                // Search is YouTube's alone. A module is a *substitution*
-                // layer, not a catalogue to browse: it never has cover art,
-                // radio, related tracks or an album page, so its rows arrived
-                // in the results list looking like YouTube's and then behaved
-                // nothing like them. Every track found here takes the ordinary
-                // YouTube path and is handed to the module at playback time —
-                // see [SourceResolver.substituteForYouTube] — which upgrades
-                // the ones it holds without any of them having to be a
-                // separate row to pick between.
-                // Signed in whenever there is an account: YouTube ranks a
-                // search by the listener's history, and an anonymous one is
-                // what filled results with songs the user never plays.
-                val result = YtMusicRepository.searchPage(request.query, request.filter, anonymous = false)
-                // A search that has been superseded shouldn't land on screen,
-                // whether it succeeded or failed.
+                val shouldBoostLyrics = (request.filter == SearchFilter.ALL || request.filter == SearchFilter.SONGS) &&
+                    SearchLinkResolver.looksLikeLyricsPhrase(trimmedQuery)
+                val (result, lyricBoost) = if (shouldBoostLyrics) {
+                    coroutineScope {
+                        val ytDeferred = async {
+                            YtMusicRepository.searchPage(trimmedQuery, request.filter, anonymous = false)
+                        }
+                        val lyricDeferred = async {
+                            withTimeoutOrNull(2_400L) {
+                                SearchLinkResolver.searchByLyrics(trimmedQuery, limit = 3)
+                            }.orEmpty()
+                        }
+                        ytDeferred.await() to lyricDeferred.await()
+                    }
+                } else {
+                    YtMusicRepository.searchPage(trimmedQuery, request.filter, anonymous = false) to emptyList()
+                }
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 _results.value = result.fold(
-                    onSuccess = { page -> published(page, key, request.requestId) },
-                    onFailure = { failure -> UiState.Error(failure.friendly()) },
+                    onSuccess = { page ->
+                        val mergedRows = if (lyricBoost.isNotEmpty()) {
+                            (lyricBoost + page.rows).distinctBy(::searchResultKey)
+                        } else {
+                            page.rows
+                        }
+                        published(
+                            YtMusicRepository.SearchPage(mergedRows, page.continuation),
+                            key,
+                            request.requestId,
+                        )
+                    },
+                    onFailure = { failure ->
+                        if (lyricBoost.isNotEmpty()) {
+                            published(
+                                YtMusicRepository.SearchPage(lyricBoost, continuation = null),
+                                key,
+                                request.requestId,
+                            )
+                        } else {
+                            UiState.Error(failure.friendly())
+                        }
+                    },
                 )
             }
     }
@@ -2713,56 +2782,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     @OptIn(FlowPreview::class)
     private fun startSuggestPipeline() = viewModelScope.launch {
-        // Whether a list for [input] is still wanted. False once the field has
-        // moved on: typed further, or searched — which empties [_suggestions],
-        // and a late answer writing to it would reopen the suggestions over
-        // the results the user is by then reading.
         fun stillWanted(input: String) = _query.value == input && !searchSubmitted
 
         suggestRequests
             .debounce(SUGGEST_DEBOUNCE_MS)
             .collectLatest { input ->
                 if (!stillWanted(input)) return@collectLatest
-                val fetched = YtMusicRepository.searchSuggestions(input).getOrNull()
+                val trimmed = input.trim()
+                if (SearchLinkResolver.isLink(trimmed)) {
+                    _suggestions.value = listOf(trimmed)
+                    val resolved = linkCache.get(trimmed)
+                        ?: SearchLinkResolver.resolve(trimmed).also {
+                            if (it.isNotEmpty()) linkCache.put(trimmed, it)
+                        }
+                    if (!stillWanted(input)) return@collectLatest
+                    if (resolved.isNotEmpty()) {
+                        typeaheadForInput = trimmed
+                        _typeaheadResults.value = resolved.take(TYPEAHEAD_MAX_RESULTS)
+                    }
+                    return@collectLatest
+                }
+                val cacheKey = trimmed.lowercase()
+                val bundle = suggestCache.get(cacheKey)
+                    ?: YtMusicRepository.searchSuggestBundle(input).getOrNull()?.also {
+                        suggestCache.put(cacheKey, it)
+                    }
                     ?: return@collectLatest
-                // Asked again on the way back; the field is live throughout.
                 if (!stillWanted(input)) return@collectLatest
                 _suggestions.value = listOf(input) +
-                    fetched.filterNot { it.equals(input, ignoreCase = true) }
+                    bundle.suggestions.filterNot { it.equals(input, ignoreCase = true) }
+                if (bundle.entities.isNotEmpty()) {
+                    typeaheadForInput = trimmed
+                    _typeaheadResults.value = bundle.entities.take(TYPEAHEAD_MAX_RESULTS)
+                }
             }
     }
 
-    /**
-     * Parallel pipeline that fetches live media results (tracks, artists,
-     * albums) for the current query text. Runs alongside [startSuggestPipeline]
-     * with its own debounce so a fast typist doesn't saturate the network.
-     */
     @OptIn(FlowPreview::class)
     private fun startTypeaheadMediaPipeline() = viewModelScope.launch {
         suggestRequests
             .debounce(TYPEAHEAD_MEDIA_DEBOUNCE_MS)
             .collectLatest { input ->
-                if (input.isBlank()) {
+                val trimmed = input.trim()
+                if (trimmed.isBlank()) {
                     _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
-                // Only show media results while the user is still typing — not
-                // reading committed search results. The query-text check on its
-                // own isn't enough: a late suggestion callback can repopulate
-                // _suggestions after submission, and we must not re-open the
-                // typeahead dropdown under an already-committed search.
-                if (searchSubmitted) {
-                    _typeaheadResults.value = emptyList()
+                if (searchSubmitted || SearchLinkResolver.isLink(trimmed)) {
+                    if (searchSubmitted) _typeaheadResults.value = emptyList()
+                    return@collectLatest
+                }
+                if (typeaheadForInput.equals(trimmed, ignoreCase = true) && _typeaheadResults.value.isNotEmpty()) {
                     return@collectLatest
                 }
                 val result = YtMusicRepository.searchTypeahead(input).getOrNull()
-                // If the field moved on, drop the result silently.
-                if (_query.value != input) {
-                    _typeaheadResults.value = emptyList()
+                if (_query.value != input || searchSubmitted) {
+                    if (searchSubmitted) _typeaheadResults.value = emptyList()
                     return@collectLatest
                 }
-                // Cap results so the dropdown doesn't grow unbounded.
-                _typeaheadResults.value = result?.rows.orEmpty().take(TYPEAHEAD_MAX_RESULTS)
+                val rows = result?.rows.orEmpty().take(TYPEAHEAD_MAX_RESULTS)
+                if (rows.isNotEmpty()) {
+                    typeaheadForInput = trimmed
+                    _typeaheadResults.value = rows
+                }
             }
     }
 
@@ -2908,23 +2990,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          * long enough that "cold" isn't four lookups, short enough that the
          * list is up by the time the thumb has left the key.
          */
-        const val SUGGEST_DEBOUNCE_MS = 180L
+        const val SUGGEST_DEBOUNCE_MS = 90L
 
-        /**
-         * Debounce for the parallel media-search pipeline. Slightly longer than
-         * text suggestions so it doesn't fire on every single keystroke — a
-         * full search is heavier than a suggestion request, and the UI only
-         * needs a few results to fill the dropdown.
-         */
-        const val TYPEAHEAD_MEDIA_DEBOUNCE_MS = 350L
+        const val TYPEAHEAD_MEDIA_DEBOUNCE_MS = 180L
 
-        /**
-         * Maximum number of live media results shown in the typeahead dropdown.
-         * Enough to give variety without making the list unscrollable.
-         */
         const val TYPEAHEAD_MAX_RESULTS = 15
 
         const val SEARCH_CACHE_ENTRIES = 100
+        private const val SUGGEST_CACHE_ENTRIES = 64
+        private const val LINK_CACHE_ENTRIES = 32
 
         /**
          * How long any one source gets to answer a search.

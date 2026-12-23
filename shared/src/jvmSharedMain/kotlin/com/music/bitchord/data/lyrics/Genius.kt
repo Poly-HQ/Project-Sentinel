@@ -61,6 +61,39 @@ object Genius {
             .build()
     }
 
+    data class LyricSearchHit(val title: String, val artist: String)
+
+    suspend fun searchByLyrics(query: String, limit: Int = 5): List<LyricSearchHit> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 3) return@withContext emptyList()
+        val url = "https://genius.com/api/search/multi?q=${URLEncoder.encode(clean, "UTF-8")}"
+        val responseBody = httpGet(url) ?: return@withContext emptyList()
+        runCatching {
+            val root = json.parseToJsonElement(responseBody).jsonObject
+            val sections = root["response"]?.jsonObject?.get("sections")?.jsonArray
+                ?: return@runCatching emptyList()
+            val hits = ArrayList<LyricSearchHit>()
+            val seen = HashSet<String>()
+            fun collect(sectionType: String) {
+                val section = sections.firstOrNull {
+                    (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == sectionType
+                }?.jsonObject ?: return
+                section["hits"]?.jsonArray.orEmpty().forEach { element ->
+                    val result = (element as? JsonObject)?.get("result")?.jsonObject ?: return@forEach
+                    val title = result["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val artist = result["primary_artist"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?: result["artist_names"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (title.isBlank()) return@forEach
+                    val key = "${title.lowercase(Locale.ROOT)}|${artist.lowercase(Locale.ROOT)}"
+                    if (seen.add(key)) hits += LyricSearchHit(title = title, artist = artist)
+                }
+            }
+            collect("lyric")
+            collect("song")
+            hits.take(limit)
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun lyrics(title: String, artist: String): List<LyricLine>? = withContext(Dispatchers.IO) {
         runCatching {
             scrapeLyrics(title, artist)

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
@@ -329,10 +330,7 @@ fun SongRow(
      * different catalogues sit side by side: the Addons search.
      */
     showSourceQuality: Boolean = false,
-    /**
-     * A control of the page's own, drawn just ahead of the ⋮ — the Cached
-     * songs folder's per-track download button. Null on every other list.
-     */
+    showVerifiedArtist: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     SwipeToQueueBox(
@@ -354,6 +352,7 @@ fun SongRow(
             searchPlayingStyle = searchPlayingStyle,
             selected = selected,
             showSourceQuality = showSourceQuality,
+            showVerifiedArtist = showVerifiedArtist,
             trailing = trailing,
         )
     }
@@ -495,6 +494,7 @@ private fun SongRowContent(
     searchPlayingStyle: Boolean = false,
     selected: Boolean = false,
     showSourceQuality: Boolean = false,
+    showVerifiedArtist: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val titleColor by animateColorAsState(
@@ -589,9 +589,21 @@ private fun SongRowContent(
                         color = subtitleColor,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = " · ",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = subtitleColor,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (showVerifiedArtist && song.artistId != null && song.artist.isNotBlank()) {
+                    VerifiedAuthorBadge(size = 14.dp)
+                    Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    text = if (quality != null && subtitle.isNotEmpty()) " · $subtitle" else subtitle,
+                    text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = subtitleColor,
                     maxLines = 1,
@@ -1005,6 +1017,30 @@ fun PillTextField(
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+fun VerifiedAuthorBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+) {
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size * 0.56f)
+                .clip(CircleShape)
+                .background(Color(0xFF101012)),
+        )
+        Icon(
+            imageVector = Icons.Rounded.Verified,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(size),
         )
     }
 }
