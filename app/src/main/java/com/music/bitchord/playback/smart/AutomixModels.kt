@@ -49,7 +49,9 @@ object AutomixModels {
      * below, so new weights need a new app version, not just new assets. On
      * disk they keep the plain names.
      */
-    private const val RELEASE_URL =
+    private const val PRIMARY_RELEASE_URL =
+        "https://github.com/Poly-HQ/Project-Sentinel/releases/latest/download/model_"
+    private const val FALLBACK_RELEASE_URL =
         "https://github.com/kushagrasinghx/BitChord/releases/latest/download/model_"
 
     val BEAT = Model(
@@ -242,42 +244,54 @@ object AutomixModels {
     private fun fetch(model: Model, progress: (Long) -> Unit) {
         val target = fileFor(model) ?: return
         val part = File(target.parentFile, "${model.fileName}.part")
-        val url = RELEASE_URL + model.fileName
-        val request = Request.Builder().url(url).build()
-        Log.i(TAG, "Fetching $url")
-        Http.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${model.fileName}")
-            val body = response.body ?: throw IOException("Empty body for ${model.fileName}")
-            val digest = MessageDigest.getInstance("SHA-256")
-            var read = 0L
-            body.byteStream().use { input ->
-                part.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var lastReport = 0L
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        output.write(buffer, 0, n)
-                        digest.update(buffer, 0, n)
-                        read += n
-                        if (read > model.bytes) throw IOException("${model.fileName} is larger than expected")
-                        if (read - lastReport >= 256 * 1024) {
-                            lastReport = read
-                            progress(read)
+        val urls = listOf(PRIMARY_RELEASE_URL + model.fileName, FALLBACK_RELEASE_URL + model.fileName)
+        var lastError: Exception? = null
+        for (url in urls) {
+            val request = Request.Builder().url(url).build()
+            Log.i(TAG, "Fetching $url")
+            val succeeded = runCatching {
+                Http.client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code} for ${model.fileName}")
+                    val body = response.body ?: throw IOException("Empty body for ${model.fileName}")
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var read = 0L
+                    body.byteStream().use { input ->
+                        part.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var lastReport = 0L
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                output.write(buffer, 0, n)
+                                digest.update(buffer, 0, n)
+                                read += n
+                                if (read > model.bytes) throw IOException("${model.fileName} is larger than expected")
+                                if (read - lastReport >= 256 * 1024) {
+                                    lastReport = read
+                                    progress(read)
+                                }
+                            }
                         }
                     }
+                    if (read != model.bytes) throw IOException("${model.fileName} size mismatch: $read != ${model.bytes}")
+                    val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualHash.equals(model.sha256, ignoreCase = true)) {
+                        throw IOException("${model.fileName} checksum mismatch")
+                    }
                 }
-            }
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (read != model.bytes || hash != model.sha256) {
+            }.onFailure {
+                lastError = it as? Exception ?: IOException(it.message, it)
                 part.delete()
-                throw IOException("${model.fileName} failed verification ($read bytes, sha256 $hash)")
+            }.isSuccess
+            if (succeeded) {
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                progress(model.bytes)
+                return
             }
         }
-        if (!part.renameTo(target)) {
-            part.delete()
-            throw IOException("Could not move ${model.fileName} into place")
-        }
-        progress(model.bytes)
+        throw lastError ?: IOException("Failed to fetch ${model.fileName}")
     }
 }

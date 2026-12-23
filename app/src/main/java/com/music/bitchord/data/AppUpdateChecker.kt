@@ -91,7 +91,7 @@ object AppUpdateChecker {
     private fun latestReleaseUrl(repo: String) = "${releasesUrl(repo)}/latest"
     /** Newest first; how far back the TV app looks for the last release that shipped it. */
     private fun recentReleasesUrl(repo: String) = "${releasesUrl(repo)}?per_page=30"
-    private const val TV_APK_PREFIX = "BitChordTV-"
+    private const val TV_APK_PREFIX = "SentinelTV-"
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -315,7 +315,7 @@ object AppUpdateChecker {
         _download.value = DownloadState.Downloading(0f)
 
         val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
-        val target = File(dir, "bitchord-${info.version}.apk")
+        val target = File(dir, "sentinel-${info.version}.apk")
         val partial = File(dir, target.name + PARTIAL_SUFFIX)
         // Drop anything that isn't this version's partial download.
         dir.listFiles()?.forEach { if (it != partial) it.delete() }

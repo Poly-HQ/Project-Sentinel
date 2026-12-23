@@ -585,11 +585,13 @@ internal fun LyricsStatusWithChange(
     }
 }
 
+private const val DEFAULT_LYRICS_LEAD_MS = 150L
+
 internal fun adjustedLyricsPosition(positionMs: Long, offsetMs: Int): Long =
-    (positionMs - offsetMs.toLong()).coerceAtLeast(0L)
+    (positionMs + DEFAULT_LYRICS_LEAD_MS - offsetMs.toLong()).coerceAtLeast(0L)
 
 internal fun adjustedLyricsSeekTarget(lineTimeMs: Long, offsetMs: Int): Long =
-    (lineTimeMs + offsetMs.toLong()).coerceAtLeast(0L)
+    (lineTimeMs + offsetMs.toLong() - DEFAULT_LYRICS_LEAD_MS).coerceAtLeast(0L)
 
 /**
  * The current lyric, one line, directly above the scrubber — or the line

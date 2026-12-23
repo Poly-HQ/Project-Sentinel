@@ -11,7 +11,10 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import kotlinx.coroutines.CancellationException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -105,6 +108,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -3027,6 +3031,9 @@ private fun BitChordApp(
     val goBack: () -> Unit = {
         if (!navigator.pop() && !viewModel.closeMoodGenre()) selectedTab = TAB_HOME
     }
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    var backEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var lastBackTriggered by remember { mutableStateOf(false) }
 
     Box(
         Modifier
@@ -3052,7 +3059,21 @@ private fun BitChordApp(
         // drawn over a page, then the alerts drawn over everything. Each sheet
         // and dialog further down registers its own handler as it opens, and
         // so outranks all of these while it is up.
-        BackHandler(enabled = canGoBack, onBack = goBack)
+        PredictiveBackHandler(enabled = canGoBack) { progressFlow ->
+            lastBackTriggered = false
+            try {
+                progressFlow.collect { event ->
+                    backEdge = event.swipeEdge
+                    backProgress = event.progress
+                }
+                lastBackTriggered = true
+                backProgress = 0f
+                goBack()
+            } catch (_: CancellationException) {
+                backProgress = 0f
+                lastBackTriggered = false
+            }
+        }
         // Replay's stories and its share sheet are drawn over everything, and
         // unwind in the order they were opened. Only while there is a summary
         // to draw them from — otherwise back would spend a step closing
@@ -3141,10 +3162,38 @@ private fun BitChordApp(
                                             fadeOut(tween(180)))
                                 }
                             } else {
-                                fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                                if (reducePlayerMotion) {
+                                    fadeIn(tween(140)) togetherWith fadeOut(tween(140))
+                                } else {
+                                    val slideEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+                                    val popping = lastBackTriggered
+                                    lastBackTriggered = false
+                                    if (popping) {
+                                        val dir = if (backEdge == BackEventCompat.EDGE_RIGHT) 1 else -1
+                                        (slideInHorizontally(tween(260, easing = slideEasing)) { dir * (it / 4) } +
+                                            fadeIn(tween(220, easing = slideEasing))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = slideEasing)) { -dir * (it / 3) } +
+                                                fadeOut(tween(180)))
+                                    } else {
+                                        (slideInHorizontally(tween(280, easing = slideEasing)) { it / 3 } +
+                                            fadeIn(tween(240, easing = slideEasing))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = slideEasing)) { -it / 5 } +
+                                                fadeOut(tween(180)))
+                                    }
+                                }
                             }
                         },
                         modifier = Modifier
+                            .graphicsLayer {
+                                if (backProgress > 0f && !reducePlayerMotion) {
+                                    val sign = if (backEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                    translationX = sign * size.width * backProgress * 0.28f
+                                    val scale = 1f - 0.035f * backProgress
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = 1f - 0.12f * backProgress
+                                }
+                            }
                             .hazeSource(hazeState)
                             .then(
                                 if (glassActive) {
