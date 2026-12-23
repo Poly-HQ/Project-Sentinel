@@ -90,6 +90,7 @@ pub struct HapticsDspState {
     last_kick_sample: u64,
     last_snare_sample: u64,
     last_rumble_sample: u64,
+    last_any_sample: u64,
     sample_clock: u64,
     prev_sub_rms: f32,
     prev_kick_rms: f32,
@@ -121,11 +122,12 @@ impl HapticsDspState {
             sub_env: 0.015,
             kick_env: 0.015,
             snare_env: 0.015,
-            flux_bass_avg: 0.04,
-            flux_snare_avg: 0.04,
+            flux_bass_avg: 0.08,
+            flux_snare_avg: 0.08,
             last_kick_sample: 0,
             last_snare_sample: 0,
             last_rumble_sample: 0,
+            last_any_sample: 0,
             sample_clock: 0,
             prev_sub_rms: 0.0,
             prev_kick_rms: 0.0,
@@ -152,11 +154,12 @@ impl HapticsDspState {
         self.sub_env = 0.015;
         self.kick_env = 0.015;
         self.snare_env = 0.015;
-        self.flux_bass_avg = 0.04;
-        self.flux_snare_avg = 0.04;
+        self.flux_bass_avg = 0.08;
+        self.flux_snare_avg = 0.08;
         self.last_kick_sample = 0;
         self.last_snare_sample = 0;
         self.last_rumble_sample = 0;
+        self.last_any_sample = 0;
         self.sample_clock = 0;
         self.prev_sub_rms = 0.0;
         self.prev_kick_rms = 0.0;
@@ -180,19 +183,20 @@ impl HapticsDspState {
         let mut emitted = 0usize;
 
         let gain = match intensity {
-            0 => 0.85f32,
-            2 => 1.45f32,
-            _ => 1.15f32,
+            0 => 0.65f32,
+            2 => 1.18f32,
+            _ => 0.92f32,
         };
         let sensitivity = match intensity {
-            0 => 1.12f32,
-            2 => 0.82f32,
-            _ => 0.94f32,
+            0 => 1.35f32,
+            2 => 0.92f32,
+            _ => 1.12f32,
         };
 
-        let kick_cooldown = (self.sample_rate * 0.055) as u64;
-        let snare_cooldown = (self.sample_rate * 0.070) as u64;
-        let rumble_cooldown = (self.sample_rate * 0.048) as u64;
+        let global_cooldown = (self.sample_rate * 0.110) as u64;
+        let kick_cooldown = (self.sample_rate * 0.165) as u64;
+        let snare_cooldown = (self.sample_rate * 0.190) as u64;
+        let rumble_cooldown = (self.sample_rate * 0.260) as u64;
 
         for frame in 0..max_frames {
             let base = frame * channels;
@@ -241,44 +245,51 @@ impl HapticsDspState {
                     self.prev_kick_rms = kick_rms;
                     self.prev_snare_rms = snare_rms;
 
-                    let bass_score = bass_flux * 0.65 + (kick_delta + sub_delta * 1.15) * 4.5;
-                    let bass_thresh = (self.flux_bass_avg * 1.32 + self.kick_env * 1.15).max(0.085) * sensitivity;
-                    let snare_score = snare_flux * 0.72 + snare_delta * 4.2;
-                    let snare_thresh = (self.flux_snare_avg * 1.48 + self.snare_env * 1.30).max(0.11) * sensitivity;
+                    let bass_score = bass_flux * 0.85 + (kick_delta + sub_delta * 1.1) * 3.0;
+                    let bass_thresh = (self.flux_bass_avg * 2.35 + self.kick_env * 0.95).max(0.18) * sensitivity;
+                    let snare_score = snare_flux * 0.9 + snare_delta * 2.8;
+                    let snare_thresh = (self.flux_snare_avg * 2.85 + self.snare_env * 1.15).max(0.24) * sensitivity;
 
+                    let global_ready = self.sample_clock.saturating_sub(self.last_any_sample) >= global_cooldown;
                     let kick_ready = self.sample_clock.saturating_sub(self.last_kick_sample) >= kick_cooldown;
                     let snare_ready = self.sample_clock.saturating_sub(self.last_snare_sample) >= snare_cooldown;
                     let rumble_ready = self.sample_clock.saturating_sub(self.last_rumble_sample) >= rumble_cooldown;
 
-                    let emitted_event = if kick_ready
+                    let emitted_event = if global_ready
+                        && kick_ready
                         && bass_score > bass_thresh
-                        && (kick_rms > 0.022 || sub_rms > 0.025)
+                        && (kick_rms > 0.065 || sub_rms > 0.075)
                     {
-                        let norm = ((bass_score - bass_thresh * 0.45) / (bass_thresh * 1.65)).clamp(0.0, 1.0);
-                        let raw_strength = (0.38 + norm * 0.62) * gain;
-                        let strength = raw_strength.clamp(0.32, 1.0);
-                        let dur = (22.0 + norm * 14.0).round() as i32;
+                        let norm = ((bass_score - bass_thresh * 0.65) / (bass_thresh * 1.95)).clamp(0.0, 1.0);
+                        let raw_strength = (0.34 + norm * 0.62) * gain;
+                        let strength = raw_strength.clamp(0.30, 0.96);
+                        let dur = (16.0 + norm * 12.0).round() as i32;
                         self.last_kick_sample = self.sample_clock;
+                        self.last_any_sample = self.sample_clock;
                         Some((KIND_KICK, (strength * 1000.0).round() as i32, dur))
                     } else if mode == 1
+                        && global_ready
                         && snare_ready
                         && snare_score > snare_thresh
-                        && snare_rms > 0.022
-                        && bass_score < bass_thresh * 0.85
+                        && snare_rms > 0.060
+                        && bass_score < bass_thresh * 0.75
                     {
-                        let norm = ((snare_score - snare_thresh * 0.5) / (snare_thresh * 1.85)).clamp(0.0, 1.0);
-                        let strength = ((0.26 + norm * 0.56) * gain).clamp(0.24, 0.88);
-                        let dur = (10.0 + norm * 6.0).round() as i32;
+                        let norm = ((snare_score - snare_thresh * 0.7) / (snare_thresh * 2.0)).clamp(0.0, 1.0);
+                        let strength = ((0.24 + norm * 0.48) * gain).clamp(0.22, 0.72);
+                        let dur = (8.0 + norm * 5.0).round() as i32;
                         self.last_snare_sample = self.sample_clock;
+                        self.last_any_sample = self.sample_clock;
                         Some((KIND_SNARE, (strength * 1000.0).round() as i32, dur))
-                    } else if rumble_ready
-                        && sub_rms > (self.sub_env * 1.48).max(0.075) * sensitivity
-                        && self.sample_clock.saturating_sub(self.last_kick_sample) >= kick_cooldown / 2
+                    } else if global_ready
+                        && rumble_ready
+                        && sub_rms > (self.sub_env * 2.15).max(0.16) * sensitivity
+                        && self.sample_clock.saturating_sub(self.last_kick_sample) >= kick_cooldown
                     {
-                        let norm = ((sub_rms / (self.sub_env.max(0.04) * 2.6)) - 0.35).clamp(0.0, 1.0);
-                        let strength = ((0.22 + norm * 0.46) * gain).clamp(0.20, 0.72);
-                        let dur = (30.0 + norm * 18.0).round() as i32;
+                        let norm = ((sub_rms / (self.sub_env.max(0.06) * 3.0)) - 0.5).clamp(0.0, 1.0);
+                        let strength = ((0.20 + norm * 0.30) * gain).clamp(0.20, 0.48);
+                        let dur = (22.0 + norm * 12.0).round() as i32;
                         self.last_rumble_sample = self.sample_clock;
+                        self.last_any_sample = self.sample_clock;
                         Some((KIND_RUMBLE, (strength * 1000.0).round() as i32, dur))
                     } else {
                         None
@@ -319,11 +330,12 @@ impl HapticsDspState {
         let mut bass_bins = 0usize;
         let mut snare_bins = 0usize;
 
+        let norm_fft = 2.0f32 / (FFT_SIZE as f32);
         for bin in 1..(FFT_SIZE / 2) {
             let re = self.fft_re[bin];
             let im = self.fft_im[bin];
-            let mag = (re * re + im * im).sqrt();
-            let comp = (1.0 + 3.2 * mag).ln();
+            let mag = (re * re + im * im).sqrt() * norm_fft;
+            let comp = (1.0 + 6.0 * mag).ln();
             let prev = self.prev_mag[bin];
             self.prev_mag[bin] = comp;
             let diff = comp - prev;

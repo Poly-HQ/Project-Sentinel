@@ -57,6 +57,8 @@ class MusicHapticsEngine(context: Context) {
     private var lastKickSample = 0L
     private var lastSnareSample = 0L
     private var lastRumbleSample = 0L
+    private var lastAnySample = 0L
+    @Volatile private var lastScheduledAtMs = 0L
 
     private val canComposeBase: Boolean by lazy {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -114,6 +116,8 @@ class MusicHapticsEngine(context: Context) {
         lastKickSample = 0L
         lastSnareSample = 0L
         lastRumbleSample = 0L
+        lastAnySample = 0L
+        lastScheduledAtMs = 0L
     }
 
     fun flushPending() {
@@ -155,18 +159,19 @@ class MusicHapticsEngine(context: Context) {
         }
 
         val gain = when (intensity) {
-            0 -> 0.85f
-            2 -> 1.45f
-            else -> 1.15f
+            0 -> 0.65f
+            2 -> 1.18f
+            else -> 0.92f
         }
         val sensitivity = when (intensity) {
-            0 -> 1.12f
-            2 -> 0.82f
-            else -> 0.94f
+            0 -> 1.35f
+            2 -> 0.92f
+            else -> 1.12f
         }
-        val kickCooldown = (sampleRate * 0.055f).toLong()
-        val snareCooldown = (sampleRate * 0.070f).toLong()
-        val rumbleCooldown = (sampleRate * 0.048f).toLong()
+        val globalCooldown = (sampleRate * 0.110f).toLong()
+        val kickCooldown = (sampleRate * 0.165f).toLong()
+        val snareCooldown = (sampleRate * 0.190f).toLong()
+        val rumbleCooldown = (sampleRate * 0.260f).toLong()
         val hopFrames = (sampleRate / 120).coerceAtLeast(128)
 
         var frame = 0
@@ -202,31 +207,35 @@ class MusicHapticsEngine(context: Context) {
                 prevKickRms = kickRms
                 prevSnareRms = snareRms
 
-                val bassScore = kickDelta + subDelta * 1.2f
-                val bassThresh = (kickEnv * 0.34f).coerceAtLeast(0.018f) * sensitivity
+                val bassScore = kickDelta + subDelta * 1.1f
+                val bassThresh = (kickEnv * 0.58f).coerceAtLeast(0.036f) * sensitivity
                 val snareScore = snareDelta
-                val snareThresh = (snareEnv * 0.44f).coerceAtLeast(0.022f) * sensitivity
+                val snareThresh = (snareEnv * 0.72f).coerceAtLeast(0.042f) * sensitivity
                 val offsetMs = (frame * 1000L) / sampleRate.coerceAtLeast(1)
                 val atUptime = nowUptime + (baseDelayMs + offsetMs).coerceIn(0L, MAX_DELAY_MS)
+                val globalReady = sampleClock - lastAnySample >= globalCooldown
 
                 when {
-                    sampleClock - lastKickSample >= kickCooldown && bassScore > bassThresh && (kickRms > 0.022f || subRms > 0.025f) -> {
-                        val norm = ((bassScore - bassThresh * 0.4f) / (bassThresh * 1.7f)).coerceIn(0f, 1f)
-                        val strength = ((0.38f + norm * 0.62f) * gain).coerceIn(0.32f, 1f)
+                    globalReady && sampleClock - lastKickSample >= kickCooldown && bassScore > bassThresh && (kickRms > 0.065f || subRms > 0.075f) -> {
+                        val norm = ((bassScore - bassThresh * 0.65f) / (bassThresh * 1.95f)).coerceIn(0f, 1f)
+                        val strength = ((0.34f + norm * 0.62f) * gain).coerceIn(0.30f, 0.96f)
                         lastKickSample = sampleClock
-                        schedule(SentinelDspNative.HAPTIC_KIND_KICK, strength, (22 + (norm * 14f).toInt()), atUptime)
+                        lastAnySample = sampleClock
+                        schedule(SentinelDspNative.HAPTIC_KIND_KICK, strength, (16 + (norm * 12f).toInt()), atUptime)
                     }
-                    mode == 1 && sampleClock - lastSnareSample >= snareCooldown && snareScore > snareThresh && snareRms > 0.022f -> {
-                        val norm = ((snareScore - snareThresh * 0.45f) / (snareThresh * 1.85f)).coerceIn(0f, 1f)
-                        val strength = ((0.26f + norm * 0.56f) * gain).coerceIn(0.24f, 0.88f)
+                    mode == 1 && globalReady && sampleClock - lastSnareSample >= snareCooldown && snareScore > snareThresh && snareRms > 0.060f -> {
+                        val norm = ((snareScore - snareThresh * 0.70f) / (snareThresh * 2.0f)).coerceIn(0f, 1f)
+                        val strength = ((0.24f + norm * 0.48f) * gain).coerceIn(0.22f, 0.72f)
                         lastSnareSample = sampleClock
-                        schedule(SentinelDspNative.HAPTIC_KIND_SNARE, strength, (10 + (norm * 6f).toInt()), atUptime)
+                        lastAnySample = sampleClock
+                        schedule(SentinelDspNative.HAPTIC_KIND_SNARE, strength, (8 + (norm * 5f).toInt()), atUptime)
                     }
-                    sampleClock - lastRumbleSample >= rumbleCooldown && subRms > (subEnv * 1.48f).coerceAtLeast(0.075f) * sensitivity -> {
-                        val norm = ((subRms / (subEnv.coerceAtLeast(0.04f) * 2.6f)) - 0.35f).coerceIn(0f, 1f)
-                        val strength = ((0.22f + norm * 0.46f) * gain).coerceIn(0.20f, 0.72f)
+                    globalReady && sampleClock - lastRumbleSample >= rumbleCooldown && subRms > (subEnv * 2.15f).coerceAtLeast(0.16f) * sensitivity && sampleClock - lastKickSample >= kickCooldown -> {
+                        val norm = ((subRms / (subEnv.coerceAtLeast(0.06f) * 3.0f)) - 0.5f).coerceIn(0f, 1f)
+                        val strength = ((0.20f + norm * 0.30f) * gain).coerceIn(0.20f, 0.48f)
                         lastRumbleSample = sampleClock
-                        schedule(SentinelDspNative.HAPTIC_KIND_RUMBLE, strength, (30 + (norm * 18f).toInt()), atUptime)
+                        lastAnySample = sampleClock
+                        schedule(SentinelDspNative.HAPTIC_KIND_RUMBLE, strength, (22 + (norm * 12f).toInt()), atUptime)
                     }
                 }
             }
@@ -237,6 +246,8 @@ class MusicHapticsEngine(context: Context) {
     private fun schedule(kind: Int, strength: Float, durationMs: Int, atUptimeMs: Long) {
         val motor = vibrator ?: return
         if (!thread.isAlive || !enabled) return
+        if (atUptimeMs - lastScheduledAtMs < MIN_SCHEDULE_GAP_MS) return
+        lastScheduledAtMs = atUptimeMs
         handler.postAtTime({
             if (!enabled) return@postAtTime
             runCatching {
@@ -259,18 +270,15 @@ class MusicHapticsEngine(context: Context) {
                 SentinelDspNative.HAPTIC_KIND_KICK -> {
                     if (hasThud && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, s, 0)
-                        if (hasLowTick && s >= 0.58f) {
+                        if (hasLowTick && s >= 0.78f) {
                             comp.addPrimitive(
                                 VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
-                                (s * 0.65f).coerceIn(0.2f, 0.9f),
-                                10,
+                                (s * 0.48f).coerceIn(0.2f, 0.65f),
+                                12,
                             )
                         }
                     } else if (hasLowTick && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, s, 0)
-                        if (s >= 0.62f) {
-                            comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, (s * 0.6f).coerceIn(0.2f, 0.8f), 8)
-                        }
                     } else {
                         comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, s, 0)
                     }
@@ -278,10 +286,7 @@ class MusicHapticsEngine(context: Context) {
                 }
                 SentinelDspNative.HAPTIC_KIND_RUMBLE -> {
                     if (hasLowTick && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, (s * 0.82f).coerceIn(0.2f, 0.85f), 0)
-                        if (durationMs >= 36) {
-                            comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, (s * 0.52f).coerceIn(0.18f, 0.65f), 18)
-                        }
+                        comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, (s * 0.70f).coerceIn(0.18f, 0.55f), 0)
                         return comp.compose()
                     }
                 }
@@ -400,6 +405,7 @@ class MusicHapticsEngine(context: Context) {
         private val HAPTIC_TOKEN = Any()
         private const val MAX_EVENTS = 16
         private const val MAX_DELAY_MS = 4500L
+        private const val MIN_SCHEDULE_GAP_MS = 95L
         private const val ACTUATOR_SPINUP_MS = 12L
         private val LEGACY_MEDIA_ATTRS by lazy {
             AudioAttributes.Builder()
