@@ -18,13 +18,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -3120,8 +3126,19 @@ private fun BitChordApp(
                                 (this as? AppDestination.Route)?.entry?.route is AppRoute.LibraryShowAll
                             val libraryShowAllSwap = (initial.isShowAll() && target == libraryTab) ||
                                 (target.isShowAll() && initial == libraryTab)
-                            if (tabSwap || libraryShowAllSwap) {
+                            if (libraryShowAllSwap) {
                                 EnterTransition.None togetherWith ExitTransition.None
+                            } else if (tabSwap) {
+                                if (reducePlayerMotion) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val forward = (target as AppDestination.Tab).index > (initial as AppDestination.Tab).index
+                                    val slideEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+                                    (slideInHorizontally(tween(300, easing = slideEasing)) { if (forward) it / 4 else -it / 4 } +
+                                        fadeIn(tween(260, easing = slideEasing))) togetherWith
+                                        (slideOutHorizontally(tween(240, easing = slideEasing)) { if (forward) -it / 5 else it / 5 } +
+                                            fadeOut(tween(180)))
+                                }
                             } else {
                                 fadeIn(tween(180)) togetherWith fadeOut(tween(180))
                             }
@@ -4008,7 +4025,29 @@ private fun BitChordApp(
                         val barsMotion = artworkMotion && transition.targetState == EnterExitState.Visible
                         CompositionLocalProvider(LocalPlayingBarsMotion provides barsMotion) {
                             if (destination is AppDestination.Tab) {
-                                pageContent()
+                                val blurDp by transition.animateFloat(
+                                    transitionSpec = { tween(260, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)) },
+                                    label = "tabBlur",
+                                ) { state ->
+                                    if (state == EnterExitState.Visible) 0f else 8f
+                                }
+                                val tabBlurEnabled = !reduceDynamicBlur && !reducePlayerMotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            if (tabBlurEnabled && blurDp > 0.25f) {
+                                                val px = blurDp * density
+                                                renderEffect = RenderEffect
+                                                    .createBlurEffect(px, px, Shader.TileMode.CLAMP)
+                                                    .asComposeRenderEffect()
+                                            } else {
+                                                renderEffect = null
+                                            }
+                                        },
+                                ) {
+                                    pageContent()
+                                }
                             } else {
                                 pageKeysSeen += key
                                 pageStates.SaveableStateProvider(key, pageContent)
