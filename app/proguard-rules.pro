@@ -43,6 +43,7 @@
 # ONNX Runtime and QuickJS are called from JNI, which R8 cannot see. SMBJ picks
 # its authenticators and event bus handlers reflectively.
 -keep class ai.onnxruntime.** { *; }
+-keep class com.music.bitchord.playback.audio.SentinelDspNative { *; }
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.mbassy.** { *; }
 # BouncyCastle needs no keep rule: SMBJ (BCSecurityProvider), libadb (pairing's

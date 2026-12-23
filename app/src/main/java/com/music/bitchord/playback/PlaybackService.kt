@@ -81,6 +81,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.guava.future
 import com.music.bitchord.playback.audio.DspChain
+import com.music.bitchord.playback.audio.SentinelDspNative
+import com.music.bitchord.playback.karaoke.KaraokeFft
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.CastPlayback
 import com.music.bitchord.playback.cast.CastSink
@@ -1253,6 +1255,9 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             isPlaybackAudible = isPlaying
+            if (!isPlaying && ::musicHaptics.isInitialized) {
+                musicHaptics.flushPending()
+            }
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
@@ -1735,6 +1740,9 @@ class PlaybackService : MediaLibraryService() {
         // its id was still recorded as answered. Both are documented where the
         // state lives.
         musicHaptics = MusicHapticsEngine(this)
+        if (SentinelDspNative.available) {
+            KaraokeFft.nativeTransform = SentinelDspNative::nativeFft
+        }
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
         measuredBitrateCache.clear()
@@ -4860,6 +4868,7 @@ class PlaybackService : MediaLibraryService() {
         // URI, so a size measured for the last track isn't kept past it.
         measuredBitrateCache.clear()
         AudioOutputStatus.onTrackTransition()
+        if (::musicHaptics.isInitialized) musicHaptics.flushPending()
         // The entry this track is read from now counts as played — the only
         // kind the Cached songs folder lists. See [AudioCache.Origin].
         mediaItem?.let { AudioCache.notePlayed(it.toSong(), it.localConfiguration?.uri) }
@@ -8271,8 +8280,18 @@ class PlaybackService : MediaLibraryService() {
                                 musicHapticsSampleRate = sr
                                 musicHaptics.configure(sr)
                             }
-                            musicHaptics.observe(block)
+                            val btLatencyMs = if (AudioOutputStatus.current.value.routeKind == AudioRouting.Kind.BLUETOOTH) 180L else 0L
+                            musicHaptics.observe(
+                                block = block,
+                                leadUs = transition.leadUs + karaoke.latencyUs,
+                                outputLatencyMs = btLatencyMs,
+                            )
                         }
+                    }
+                },
+                onFlush = {
+                    if (transition === activeFilter && ::musicHaptics.isInitialized) {
+                        musicHaptics.flushPending()
                     }
                 },
             )
@@ -8759,7 +8778,7 @@ class PlaybackService : MediaLibraryService() {
                         musicHaptics.enabled = on
                         musicHaptics.intensity = intensity
                         musicHaptics.mode = mode
-                        if (!on) musicHaptics.reset()
+                        if (!on) musicHaptics.flushPending()
                     }
                 }
         }

@@ -39,6 +39,7 @@ class DspChain(
     val loudness: LoudnessProcessor = LoudnessProcessor(),
     val karaoke: KaraokeProcessor = KaraokeProcessor(),
     val onAudibleBlock: ((AudioBlock, Int) -> Unit)? = null,
+    val onFlush: (() -> Unit)? = null,
 ) : FloatAudioProcessor {
 
     private var currentSampleRate: Int = 0
@@ -108,6 +109,7 @@ class DspChain(
         equalizer.flush()
         transition.flush()
         loudness.flush()
+        onFlush?.invoke()
     }
 
     override fun reset() {
@@ -117,6 +119,7 @@ class DspChain(
         equalizer.reset()
         transition.reset()
         loudness.reset()
+        onFlush?.invoke()
     }
 
     companion object {

@@ -18,6 +18,9 @@ import java.nio.ByteOrder
  */
 object PcmBoundary {
 
+    @Volatile
+    private var ditherSeed: Int = 0x51A7_C0DE
+
     /**
      * Decodes PCM bytes from [inputBuffer] into [destinationBlock].
      *
@@ -55,9 +58,15 @@ object PcmBoundary {
         var dstIdx = 0
         when (encoding) {
             PcmEncoding.PCM_16BIT -> {
-                val inv = 1.0f / 32768.0f
-                for (i in 0 until totalSamples) {
-                    destinationBlock.samples[dstIdx++] = inputBuffer.getShort().toFloat() * inv
+                if (SentinelDspNative.available && inputBuffer.isDirect) {
+                    val startPos = inputBuffer.position()
+                    SentinelDspNative.nativeDecodePcm16(inputBuffer, startPos, destinationBlock.samples, totalSamples)
+                    inputBuffer.position(startPos + totalSamples * 2)
+                } else {
+                    val inv = 1.0f / 32768.0f
+                    for (i in 0 until totalSamples) {
+                        destinationBlock.samples[dstIdx++] = inputBuffer.getShort().toFloat() * inv
+                    }
                 }
             }
             PcmEncoding.PCM_24BIT_PACKED -> {
@@ -126,8 +135,21 @@ object PcmBoundary {
         val totalSamples = framesToWrite * channelCount
         when (encoding) {
             PcmEncoding.PCM_16BIT -> {
-                for (i in 0 until totalSamples) {
-                    outputBuffer.putShort(clamp16FromFloat(sourceBlock.samples[srcIdx++], dither))
+                if (SentinelDspNative.available && outputBuffer.isDirect && startFrame == 0) {
+                    val startPos = outputBuffer.position()
+                    ditherSeed = SentinelDspNative.nativeEncodePcm16(
+                        sourceBlock.samples,
+                        outputBuffer,
+                        startPos,
+                        totalSamples,
+                        dither,
+                        ditherSeed,
+                    )
+                    outputBuffer.position(startPos + totalSamples * 2)
+                } else {
+                    for (i in 0 until totalSamples) {
+                        outputBuffer.putShort(clamp16FromFloat(sourceBlock.samples[srcIdx++], dither))
+                    }
                 }
             }
             PcmEncoding.PCM_24BIT_PACKED -> {

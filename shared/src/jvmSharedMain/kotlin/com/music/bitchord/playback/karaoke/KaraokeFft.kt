@@ -9,8 +9,11 @@ import kotlin.math.sin
  * inverse is scaled by 1/N. Not thread-safe only in the sense that the caller owns the
  * arrays; the tables are shared and read-only.
  */
-internal object KaraokeFft {
+object KaraokeFft {
     const val SIZE = 4096
+
+    @Volatile
+    var nativeTransform: ((FloatArray, FloatArray, Int, Boolean) -> Unit)? = null
 
     private val COS = FloatArray(SIZE / 2) { cos(2 * PI * it / SIZE).toFloat() }
     private val SIN = FloatArray(SIZE / 2) { sin(2 * PI * it / SIZE).toFloat() }
@@ -28,6 +31,10 @@ internal object KaraokeFft {
     }
 
     fun transform(re: FloatArray, im: FloatArray, inverse: Boolean) {
+        nativeTransform?.let { fn ->
+            fn(re, im, SIZE, inverse)
+            return
+        }
         for (i in 0 until SIZE) {
             val j = REVERSED[i]
             if (i < j) {
