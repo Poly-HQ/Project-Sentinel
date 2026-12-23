@@ -163,3 +163,23 @@ Findings from inspecting `AudioCache.kt`, `StreamResolver`, and `PlaybackService
    - Verified `START_PLAYBACK_MS` in `PlaybackService.kt:12020` is **already `500ms`** (`RESUME_PLAYBACK_MS = 2_000ms`), so ExoPlayer startup buffering is not the bottleneck — focus on URL resolution & `probe()` latency instead.
 6. **Persistent HTTP/2 & QUIC connection reuse**
    - Pre-connect/keep-alive TLS sessions to YouTube media CDN (`*.googlevideo.com`) to save 150–300ms TLS handshake on cold song switches.
+
+---
+
+## 8. Live Status Summary & Next Items
+
+### Completed
+- [x] **R8 `devBenchmark` CI & size measurement**: `100 MB` (`devDebug`) → **`46.0 MiB`** (`Sentinel-r8-v4.apk`, −54%)
+- [x] **`android.yml` cache upgrade**: `gradle/actions/setup-gradle@v4` + `--build-cache` + `setup-java@v5`
+- [x] **Wear OS unbundled in CI & renamed**: `-Pbitchord.bundleWear=false`, `BitChordWear.apk` → `SentinelWear.apk`
+- [x] **UI & Media fixes (`b9ccd143`)**: `CoilBitmapLoader` for Dynamic Island/notification thumbnails, rounded-square `MiniPlayer` with continuous left/right swipe carousel, removed volume bar & lyrics language/translate controls, shimmer quality badges
+
+### Still Planned (Not Done Yet)
+- [ ] **Phase A (finish)**: Create `sentinel-release.jks` + GitHub Actions secrets for signed `prodRelease`
+- [ ] **Phase B (finish)**: On-demand Wear OS APK download button inside Settings → Wear OS
+- [ ] **Phase C**: On-demand `libonnxruntime.so` (**−13.6 MB** → ~32 MB)
+- [ ] **Phase D**: On-demand SF Pro font pack (**−7.92 MB** → ~24 MB)
+- [ ] **Phase E**: Unified Optional Downloads manager in Settings
+- [ ] **Section 6**: Apple-style Music Haptics (`MusicHapticsProcessor`)
+- [ ] **Section 7**: Faster song loading (working InnerTube client cache + earlier prefetch)
+- [ ] **Section 8 (Badge honesty)**: Split shimmering badge labels so real `NerdStats.isDolbyAtmos` streams show **`Dolby Atmos`** (`ic_dolby_atmos`) while the in-app `SpatialAudioProcessor` toggle shows **`Spatial Audio`** (separate label, never mislabeled as Dolby Atmos)
