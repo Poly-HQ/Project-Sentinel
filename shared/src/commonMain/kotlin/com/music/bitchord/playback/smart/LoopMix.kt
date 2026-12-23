@@ -211,13 +211,13 @@ object LoopMix {
         val rampBars = ceil(abs(target - outBpm) / MAX_BPM_PER_BAR).toInt().coerceIn(MIN_RAMP_BARS, MAX_RAMP_BARS)
         // the incoming loop lets go only at its own loop boundary: round the mix up to whole incoming loops
         val inLoopOutBars = inPick.bars / fold
-        val maxBarsByTime = (MAX_MIX_SECONDS / (outBeat * 4.0)).toInt().coerceAtLeast(ENTER_BARS + EXIT_BARS)
+        val minBars = ENTER_BARS + MIN_RAMP_BARS + EXIT_BARS
+        val maxBarsByTime = (MAX_MIX_SECONDS / (outBeat * 4.0)).toInt().coerceAtLeast(minBars)
         val rawTotalBars = (ceil((ENTER_BARS + rampBars + EXIT_BARS) / inLoopOutBars) * inLoopOutBars).roundToInt()
-        val totalBars = if (rawTotalBars > maxBarsByTime) {
-            (maxBarsByTime / inLoopOutBars).toInt().coerceAtLeast(1).let { (it * inLoopOutBars).roundToInt() }
-        } else {
-            rawTotalBars
-        }
+        val minWholeBars = (ceil(minBars / inLoopOutBars) * inLoopOutBars).roundToInt()
+        val maxWholeBars = (floor(maxBarsByTime / inLoopOutBars) * inLoopOutBars).roundToInt()
+        val cappedTotal = minWholeBars.coerceAtLeast(maxWholeBars)
+        val totalBars = rawTotalBars.coerceAtMost(cappedTotal)
         val cappedRampBars = rampBars.coerceAtMost((totalBars - ENTER_BARS - EXIT_BARS).coerceAtLeast(MIN_RAMP_BARS))
 
         fun pick(clean: Clean, beatSec: Double, bpm: Double) = Pick(

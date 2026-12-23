@@ -111,7 +111,7 @@ pub extern "C" fn Java_com_music_bitchord_playback_audio_SentinelDspNative_nativ
     let fns = unsafe { &**env };
     let re_len = unsafe { (fns.GetArrayLength.unwrap())(env, real as jarray) };
     let im_len = unsafe { (fns.GetArrayLength.unwrap())(env, imag as jarray) };
-    if (re_len as usize) < n || (im_len as usize) < n {
+    if re_len < 0 || im_len < 0 || (re_len as usize) < n || (im_len as usize) < n {
         return;
     }
     let re_ptr = unsafe { (fns.GetFloatArrayElements.unwrap())(env, real, core::ptr::null_mut()) };
@@ -155,7 +155,7 @@ pub extern "C" fn Java_com_music_bitchord_playback_audio_SentinelDspNative_nativ
     let available = (cap - src_offset as i64) as usize;
     let count = sample_count as usize;
     let dst_len = unsafe { (fns.GetArrayLength.unwrap())(env, dst as jarray) };
-    if (dst_len as usize) < count || available < count * 2 {
+    if dst_len < 0 || (dst_len as usize) < count || available < count * 2 {
         return;
     }
     let dst_ptr = unsafe { (fns.GetFloatArrayElements.unwrap())(env, dst, core::ptr::null_mut()) };
@@ -193,7 +193,7 @@ pub extern "C" fn Java_com_music_bitchord_playback_audio_SentinelDspNative_nativ
     let available = (cap - dst_offset as i64) as usize;
     let count = sample_count as usize;
     let src_len = unsafe { (fns.GetArrayLength.unwrap())(env, src as jarray) };
-    if (src_len as usize) < count || available < count * 2 {
+    if src_len < 0 || (src_len as usize) < count || available < count * 2 {
         return seed;
     }
     let src_ptr = unsafe { (fns.GetFloatArrayElements.unwrap())(env, src, core::ptr::null_mut()) };
