@@ -87,11 +87,12 @@ class MusicHapticsEngine(context: Context) {
     fun observe(block: AudioBlock) {
         if (!enabled || block.frameCount <= 0 || block.channelCount <= 0) return
         val channels = block.channelCount
-        val frames = block.frameCount
         val samples = block.samples
+        val maxFrames = minOf(block.frameCount, samples.size / channels)
+        if (maxFrames <= 0) return
         val windowFrames = (sampleRate / 60).coerceAtLeast(128)
         var i = 0
-        while (i < frames) {
+        while (i < maxFrames) {
             val base = i * channels
             val mono = if (channels >= 2) (samples[base] + samples[base + 1]) * 0.5f else samples[base]
             lpState += lpCoeff * (mono - lpState)
@@ -148,13 +149,16 @@ class MusicHapticsEngine(context: Context) {
 
     private fun dispatch(isBass: Boolean, strength: Float) {
         val motor = vibrator ?: return
+        if (!thread.isAlive) return
         handler.post {
-            val effect = buildEffect(isBass, strength)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                MediaTouchVibration.send(motor, effect)
-            } else {
-                @Suppress("DEPRECATION")
-                motor.vibrate(effect, LEGACY_MEDIA_ATTRS)
+            runCatching {
+                val effect = buildEffect(isBass, strength)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    MediaTouchVibration.send(motor, effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    motor.vibrate(effect, LEGACY_MEDIA_ATTRS)
+                }
             }
         }
     }

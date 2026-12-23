@@ -813,6 +813,7 @@ class PlaybackService : MediaLibraryService() {
     private val spatialAudioProcessorB = SpatialAudioProcessor()
     private lateinit var musicHaptics: MusicHapticsEngine
     @Volatile private var musicHapticsSampleRate = 0
+    @Volatile private var isPlaybackAudible = false
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
     private val transitionFilterA = TransitionFilterProcessor()
@@ -1251,6 +1252,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            isPlaybackAudible = isPlaying
             // The player this fired on, which is by definition the one the
             // session is currently pointed at.
             val exoPlayer = player ?: return
@@ -8263,12 +8265,14 @@ class PlaybackService : MediaLibraryService() {
                 loudness = loudness,
                 karaoke = karaoke,
                 onAudibleBlock = { block, sr ->
-                    if (transition === activeFilter && ::musicHaptics.isInitialized && musicHaptics.enabled && player?.isPlaying == true) {
-                        if (sr > 0 && sr != musicHapticsSampleRate) {
-                            musicHapticsSampleRate = sr
-                            musicHaptics.configure(sr)
+                    if (transition === activeFilter && isPlaybackAudible && ::musicHaptics.isInitialized && musicHaptics.enabled) {
+                        runCatching {
+                            if (sr > 0 && sr != musicHapticsSampleRate) {
+                                musicHapticsSampleRate = sr
+                                musicHaptics.configure(sr)
+                            }
+                            musicHaptics.observe(block)
                         }
-                        musicHaptics.observe(block)
                     }
                 },
             )
@@ -9372,6 +9376,7 @@ class PlaybackService : MediaLibraryService() {
 
 
     override fun onDestroy() {
+        isPlaybackAudible = false
         if (::musicHaptics.isInitialized) musicHaptics.release()
         runCatching { unregisterReceiver(carConnectionReceiver) }
         crossfade?.cancelAutoMixVisual()
