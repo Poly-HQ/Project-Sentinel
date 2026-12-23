@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      build_type:
+        description: 'APK variant (devBenchmark = R8 shrunk, devDebug = fast debug)'
+        type: choice
+        default: devBenchmark
+        options:
+          - devBenchmark
+          - devDebug
       run_tests:
         description: 'Run unit tests (slower)'
         type: boolean
@@ -55,19 +62,34 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_tests)
         run: ./gradlew testDevDebugUnitTest --build-cache -Pbitchord.bundleWear=false
 
-      - name: Build the dev APK
+      - name: Build APK
         run: |
           ABI_FLAG=""
           if [ "${{ inputs.all_abis }}" != "true" ]; then
             ABI_FLAG="-Psentinel.abis=arm64-v8a"
           fi
-          ./gradlew assembleDevDebug --build-cache -Pbitchord.bundleWear=false $ABI_FLAG
+          VARIANT="${{ inputs.build_type }}"
+          if [ -z "$VARIANT" ]; then
+            VARIANT="devBenchmark"
+          fi
+          if [ "$VARIANT" = "devBenchmark" ]; then
+            TASK=":app:assembleDevBenchmark"
+            APK_DIR="app/build/outputs/apk/dev/benchmark"
+            ARTIFACT="sentinel-dev-benchmark-r8"
+          else
+            TASK="assembleDevDebug"
+            APK_DIR="app/build/outputs/apk/dev/debug"
+            ARTIFACT="sentinel-dev-debug"
+          fi
+          echo "APK_DIR=$APK_DIR" >> "$GITHUB_ENV"
+          echo "ARTIFACT=$ARTIFACT" >> "$GITHUB_ENV"
+          ./gradlew "$TASK" --build-cache -Pbitchord.bundleWear=false $ABI_FLAG
 
-      - name: Upload the dev APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: sentinel-dev-debug
-          path: app/build/outputs/apk/dev/debug/*.apk
+          name: ${{ env.ARTIFACT }}
+          path: ${{ env.APK_DIR }}/*.apk
 
       - name: Upload test reports
         if: failure()
