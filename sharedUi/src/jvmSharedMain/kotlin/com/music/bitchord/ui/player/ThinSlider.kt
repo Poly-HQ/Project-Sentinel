@@ -135,7 +135,7 @@ fun ThinSlider(
     // Both operations let the sheen claim the bar. A version switch is latched for a minimum
     // beat; a version swap's crossfade follows the audio engine and fades when it finishes.
     // An Automix blend has its own treatment — the beat pulse — and keeps the fill.
-    val sheenVisible = shownLoading || (mixing && mixPulse?.active != true)
+    val sheenVisible = shownLoading || mixing
     // The window fades in when it is first known and out when it goes, and
     // the last one is kept drawn for the fade-out rather than vanishing.
     var shownWindow by remember { mutableStateOf(transitionWindow) }
@@ -460,13 +460,10 @@ private const val LOADING_MIN_MS = 600L
 private fun MixSheen(height: Dp, color: Color) {
     val transition = rememberInfiniteTransition(label = "mixSheen")
     val phase by transition.animateFloat(
-        initialValue = -SHEEN_BAND_FRACTION,
+        initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            // Reverses rather than restarting: a restart teleports the band
-            // back to the far edge every second, which is a hitch the eye
-            // catches each time. Ping-pong has no edge to fall off.
+            animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "mixSheenPhase",
@@ -476,23 +473,29 @@ private fun MixSheen(height: Dp, color: Color) {
             .fillMaxWidth()
             .height(height),
     ) {
-        val band = size.width * SHEEN_BAND_FRACTION
-        val x = phase * size.width
+        val radius = CornerRadius(size.height / 2f)
+        drawRoundRect(
+            color = color.copy(alpha = 0.14f),
+            size = Size(size.width, size.height),
+            cornerRadius = radius,
+        )
+        val band = (size.width * 0.36f).coerceAtLeast(size.height * 2.5f)
+        val maxOffset = (size.width - band).coerceAtLeast(0f)
+        val x = maxOffset * phase
         drawRoundRect(
             brush = Brush.horizontalGradient(
                 colorStops = arrayOf(
                     0f to Color.Transparent,
-                    0.5f to color,
+                    0.28f to color.copy(alpha = 0.55f),
+                    0.5f to color.copy(alpha = 1f),
+                    0.72f to color.copy(alpha = 0.55f),
                     1f to Color.Transparent,
                 ),
                 startX = x,
                 endX = x + band,
             ),
             size = Size(size.width, size.height),
-            // The band is clipped to the same capsule the track is drawn
-            // with: a plain rect bared square corners wherever the sweep
-            // crossed the rounded ends.
-            cornerRadius = CornerRadius(size.height / 2f),
+            cornerRadius = radius,
         )
     }
 }

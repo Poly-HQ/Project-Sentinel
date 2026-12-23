@@ -49,7 +49,8 @@ class LoopMixSession private constructor(
         outPort = out
         inPort = inn
         val firstFrame = renderer.firstFrame()
-        out.armOutgoing(LoopMixPort.OutArm(renderer, takeoverUs, sampleRate, firstFrame))
+        val maxFrames = ((clock.elementAt + 6.0) * sampleRate).roundToLong().coerceAtLeast(sampleRate.toLong())
+        out.armOutgoing(LoopMixPort.OutArm(renderer, takeoverUs, sampleRate, firstFrame, maxFrames))
     }
 
     /**

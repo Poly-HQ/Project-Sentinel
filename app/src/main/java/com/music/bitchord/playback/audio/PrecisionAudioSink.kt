@@ -440,10 +440,8 @@ class PrecisionAudioSink(
                     Util.sampleCountToDurationUs(decodedFrames.toLong(), configuredSampleRate)
             }
             if (tookOverHere) {
-                // From here the mix is what plays: the rest of the song's input
-                // stays where it is, and the renderer's blocks follow on.
                 loopGenerating = true
-                loopNextUs = blockTimeUs + Util.sampleCountToDurationUs(decodedFrames.toLong(), configuredSampleRate)
+                loopNextUs = blockTimeUs + delegateOffsetUs + Util.sampleCountToDurationUs(decodedFrames.toLong(), configuredSampleRate)
                 loop.tookOver = true
             }
 
@@ -587,7 +585,15 @@ class PrecisionAudioSink(
             val consumed = delegate.handleBuffer(outputByteBuffer, pendingPresentationTimeUs, 0)
             if (!consumed || outputByteBuffer.hasRemaining()) return false
         }
+        if (loopNextFrame >= arm.maxFrames) {
+            loopGenerating = false
+            return true
+        }
         repeat(MAX_GENERATED_BLOCKS) {
+            if (loopNextFrame >= arm.maxFrames) {
+                loopGenerating = false
+                return true
+            }
             val frames = minOf(GENERATED_FRAMES, audioBlock.capacityFrames)
             audioBlock.reset(frames)
             arm.renderer.render(loopNextFrame, audioBlock.samples, 0, frames)
@@ -598,7 +604,7 @@ class PrecisionAudioSink(
             outputByteBuffer.flip()
             val blockUs = loopNextUs
             loopNextUs += Util.sampleCountToDurationUs(frames.toLong(), configuredSampleRate)
-            processedEndUs = loopNextUs
+            processedEndUs = loopNextUs - delegateOffsetUs
             pendingPresentationTimeUs = blockUs
             pendingAccessUnitCount = 0
             val consumed = delegate.handleBuffer(outputByteBuffer, blockUs, 0)

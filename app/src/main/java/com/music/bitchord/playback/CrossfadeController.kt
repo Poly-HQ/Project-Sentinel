@@ -789,14 +789,16 @@ class CrossfadeController(
             if (held !== listeningTo) return
             val into = incoming
             if (phase == Phase.FADING && !handedOff && into != null) {
-                // The blend is running and the incoming track is already
-                // playing under it: this is just the handoff, a little late.
                 handOff(held, into)
                 return
             }
-            // No blend to hand to. Let the queue move on as it would have.
+            if ((phase == Phase.LOOP_RUNNING || phase == Phase.LOOP_ARMING) && handedOff) {
+                finishLoop()
+                return
+            }
             releaseHold()
             if (phase == Phase.ARMING) bail()
+            else if (phase == Phase.LOOP_ARMING || phase == Phase.LOOP_RUNNING) loopBail("reached end before handover", settle = false)
             held.play()
         }
     }
@@ -909,6 +911,7 @@ class CrossfadeController(
      */
     fun onSkipRequested() {
         cancelAutoMixVisual()
+        loopRefusedPair = null
         if (phase != Phase.IDLE) bail()
     }
 
@@ -922,7 +925,7 @@ class CrossfadeController(
         // pause button all get the same treatment for free. Which player follows
         // which flips at the handoff, halfway through the blend: before it the
         // incoming track shadows the session, after it the outgoing tail does.
-        if (phase == Phase.FADING || phase == Phase.BAILING) {
+        if (phase == Phase.FADING || phase == Phase.BAILING || phase == Phase.LOOP_RUNNING) {
             if (handedOff) {
                 outgoing?.playWhenReady = incoming?.playWhenReady ?: true
             } else {
@@ -2540,6 +2543,10 @@ class CrossfadeController(
 
     /** Why the pair gets no loop mix, for the log and the stats line; null when it does. */
     private var loopRefusal: String? = null
+    private var loopRefusedPair: String? = null
+    private var loopStartedAtMs = 0L
+    private var lastLoopMixProgress = -1.0
+    private var lastLoopMixAdvancedAtMs = 0L
     private var lastLoopVerdict = ""
     private var loopIncomingStarted = false
     private var lastLoopPositionMs = -1L
@@ -2605,6 +2612,10 @@ class CrossfadeController(
         state: SmartAnalysis,
     ): LoopMix.Plan? {
         val pair = "${current.mediaId}->${next.mediaId}"
+        if (pair == loopRefusedPair) {
+            noteLoopVerdict(pair, null, "previously bailed")
+            return null
+        }
         loopRefusalFor(player, current, next, state)?.let { why ->
             noteLoopVerdict(pair, null, why)
             return null
@@ -2790,6 +2801,10 @@ class CrossfadeController(
         if (session.outPort.interrupted) return loopBail("the outgoing sink was flushed", settle = false)
         if (session.outPort.tookOver) {
             phase = Phase.LOOP_RUNNING
+            val startedAt = SystemClock.elapsedRealtime()
+            loopStartedAtMs = startedAt
+            lastLoopMixProgress = -1.0
+            lastLoopMixAdvancedAtMs = startedAt
             AppSettings.smartTransitionWindow.value = null
             AppSettings.smartMixInProgress.value = true
             scope.launch(Dispatchers.Default) {
@@ -2813,12 +2828,37 @@ class CrossfadeController(
         val out = outgoing ?: return loopBail("no outgoing player")
         val into = incoming ?: return loopBail("no incoming player")
         val sessionPlayer = if (handedOff) into else out
+        val nowMs = SystemClock.elapsedRealtime()
         if (session.outPort.interrupted || (loopIncomingStarted && session.inPort.interrupted)) {
             return loopBail("a sink was flushed", settle = false)
         }
         if (!sessionPlayer.playWhenReady) return loopBail("paused", settle = true)
+        if (!handedOff && (out.playbackState == Player.STATE_ENDED || out.playbackState == Player.STATE_IDLE)) {
+            return loopBail("outgoing ended or idle", settle = false)
+        }
+        if (handedOff && (into.playbackState == Player.STATE_IDLE || into.playerError != null)) {
+            return finishLoop()
+        }
+        if (!handedOff && (into.playbackState == Player.STATE_IDLE || into.playerError != null) && loopIncomingStarted) {
+            return loopBail("incoming failed during mix", settle = false)
+        }
+        if (loopStartedAtMs > 0L && nowMs - loopStartedAtMs > ((session.clock.elementAt + 4.0) * 1000.0).roundToLong()) {
+            return if (handedOff) finishLoop() else loopBail("mix deadline exceeded", settle = true)
+        }
         val now = System.nanoTime()
-        val m = session.mixSeconds(now, out.isPlaying) ?: return
+        val m = session.mixSeconds(now, out.isPlaying)
+        if (m == null) {
+            if (lastLoopMixAdvancedAtMs > 0L && nowMs - lastLoopMixAdvancedAtMs > LOOP_STALL_TIMEOUT_MS) {
+                return if (handedOff) finishLoop() else loopBail("mix clock unavailable", settle = true)
+            }
+            return
+        }
+        if (m > lastLoopMixProgress + 0.002) {
+            lastLoopMixProgress = m
+            lastLoopMixAdvancedAtMs = nowMs
+        } else if (lastLoopMixAdvancedAtMs > 0L && nowMs - lastLoopMixAdvancedAtMs > LOOP_STALL_TIMEOUT_MS) {
+            return if (handedOff) finishLoop() else loopBail("mix clock stalled", settle = true)
+        }
         if (!loopIncomingStarted && m >= session.inStartAt) {
             into.playWhenReady = true
             loopIncomingStarted = true
@@ -2961,6 +3001,16 @@ class CrossfadeController(
         loopAlignJob?.cancel()
         loopAlignJob = null
         loopSession = null
+        loopPlanned = null
+        val outId = outgoing?.currentMediaItem?.mediaId
+        val inId = incoming?.currentMediaItem?.mediaId
+        if (!outId.isNullOrBlank() && !inId.isNullOrBlank()) {
+            loopRefusedPair = "$outId->$inId"
+        }
+        loopPlanKey = null
+        loopStartedAtMs = 0L
+        lastLoopMixProgress = -1.0
+        lastLoopMixAdvancedAtMs = 0L
         val out = outgoing
         val into = incoming
         val wasHandedOff = handedOff
@@ -4449,6 +4499,7 @@ class CrossfadeController(
 
         /** Past the incoming player's takeover, before the outgoing one is retired. */
         const val LOOP_END_MARGIN_SECONDS = 0.3
+        private const val LOOP_STALL_TIMEOUT_MS = 2_500L
 
         /** A position this far back is a loop wrap; and how often the ramp re-anchors controllers. */
         const val LOOP_WRAP_MS = 400L

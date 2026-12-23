@@ -29,11 +29,10 @@ class LoopMixPort {
 
     class OutArm(
         val renderer: LoopMixRenderer,
-        /** Track microseconds of the loop start: mix frame 0. */
         val takeoverUs: Long,
         val sampleRate: Int,
-        /** The first mix frame the renderer needs to see (its decks' pre-roll). */
         val firstFrame: Long,
+        val maxFrames: Long = Long.MAX_VALUE,
     )
 
     class InArm(
