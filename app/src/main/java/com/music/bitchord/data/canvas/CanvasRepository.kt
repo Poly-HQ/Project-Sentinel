@@ -2,6 +2,7 @@ package com.music.bitchord.data.canvas
 
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -40,7 +41,8 @@ import kotlinx.coroutines.withContext
 object CanvasRepository {
 
     private const val TAG = "CanvasRepository"
-    private const val CACHE_SIZE = 64
+    private const val CACHE_SIZE = 160
+    private const val PROVIDER_TIMEOUT_MS = 4_500L
 
     /**
      * A settled answer for one track or release.
@@ -93,16 +95,20 @@ object CanvasRepository {
 
         return resolve(key, album != null) {
             if (spotifyFirst) {
-                firstHit(
+                raceInPriority(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { AppleMusicWebCanvas.search(title, artist, album) },
                     { TidalCanvas.search(title, artist, album) },
+                    { BoiduArtworkCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             } else {
-                firstHit(
+                raceInPriority(
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { AppleMusicWebCanvas.search(title, artist, album) },
                     { TidalCanvas.search(title, artist, album) },
+                    { BoiduArtworkCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
@@ -183,16 +189,20 @@ object CanvasRepository {
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled), withAlbum = true) {
             if (spotifyFirst) {
-                firstHit(
+                raceInPriority(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { AppleMusicWebCanvas.searchAlbum(name, credit) },
                     { TidalCanvas.searchAlbum(name, credit) },
+                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             } else {
-                firstHit(
+                raceInPriority(
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { AppleMusicWebCanvas.searchAlbum(name, credit) },
                     { TidalCanvas.searchAlbum(name, credit) },
+                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
@@ -240,22 +250,33 @@ object CanvasRepository {
      * one that found nothing: none of these hosts are ours, and a missing
      * canvas is not worth surfacing as an error.
      */
-    private suspend fun firstHit(
+    private suspend fun raceInPriority(
         vararg sources: suspend () -> CanvasArtwork?,
         accept: (CanvasArtwork) -> Boolean,
-    ): CanvasArtwork? {
-        for (source in sources) {
-            val found = runCatching { source() }
-                .onFailure { Log.d(TAG, "source failed: ${it.message}") }
-                .getOrNull()
-                ?: continue
+    ): CanvasArtwork? = coroutineScope {
+        val jobs = sources.map { source ->
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                    runCatching { source() }
+                        .onFailure { Log.d(TAG, "source failed: ${it.message}") }
+                        .getOrNull()
+                }
+            }
+        }
+        var winner: CanvasArtwork? = null
+        for (job in jobs) {
+            val found = job.await() ?: continue
             if (!accept(found)) {
                 Log.d(TAG, "rejected '${found.title}' by '${found.artist}'")
                 continue
             }
-            return found
+            winner = found
+            break
         }
-        return null
+        if (winner != null) {
+            jobs.forEach { if (!it.isCompleted) it.cancel() }
+        }
+        winner
     }
 
     /**

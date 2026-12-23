@@ -36,12 +36,25 @@ object TidalCanvas {
     }
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
-        val query = if (album.isNullOrBlank()) "$artist $title" else "$album $artist $title"
+        val countries = if (countryCode == "US") listOf("US") else listOf(countryCode, "US")
+        val queries = buildList {
+            if (!album.isNullOrBlank()) add("$album $artist $title")
+            add("$artist $title")
+        }
+        for (cc in countries) {
+            for (query in queries) {
+                searchInCountry(cc, query, title, artist)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun searchInCountry(cc: String, query: String, title: String, artist: String): CanvasArtwork? {
         val url = SEARCH.toHttpUrl().newBuilder()
             .addQueryParameter("query", query)
             .addQueryParameter("limit", "10")
             .addQueryParameter("types", "TRACKS")
-            .addQueryParameter("countryCode", countryCode)
+            .addQueryParameter("countryCode", cc)
             .build()
             .toString()
 
@@ -95,11 +108,19 @@ object TidalCanvas {
      * finding a song that happens to sit on the right record.
      */
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
+        val countries = if (countryCode == "US") listOf("US") else listOf(countryCode, "US")
+        for (cc in countries) {
+            searchAlbumInCountry(cc, album, artist)?.let { return it }
+        }
+        return null
+    }
+
+    private fun searchAlbumInCountry(cc: String, album: String, artist: String): CanvasArtwork? {
         val url = SEARCH.toHttpUrl().newBuilder()
             .addQueryParameter("query", "$album $artist")
             .addQueryParameter("limit", "10")
             .addQueryParameter("types", "ALBUMS")
-            .addQueryParameter("countryCode", countryCode)
+            .addQueryParameter("countryCode", cc)
             .build()
             .toString()
 
@@ -141,12 +162,18 @@ object TidalCanvas {
         wantName: String,
         wantArtist: String,
     ): Boolean {
-        if (gotName.normalizeForMatch() != wantName.normalizeForMatch()) return false
+        val normGot = gotName.replace(FEAT_SUFFIX, "").normalizeForMatch()
+        val normWant = wantName.replace(FEAT_SUFFIX, "").normalizeForMatch()
+        if (normGot.isBlank() || normWant.isBlank()) return false
+        val titleOk = normGot == normWant || normGot.contains(normWant) || normWant.contains(normGot)
+        if (!titleOk) return false
         val wanted = splitArtists(wantArtist)
         val credited = gotArtists.map { it.normalizeForMatch() }.filter { it.isNotBlank() }
         if (wanted.isEmpty() || credited.isEmpty()) return false
-        return wanted.all { want -> credited.any { it == want } }
+        return wanted.all { want -> credited.any { it == want } } || credited.any { it == wanted.first() }
     }
+
+    private val FEAT_SUFFIX = Regex("""\((?:feat|ft)\.[^)]*\)|\[(?:feat|ft)\.[^\]]*]""", RegexOption.IGNORE_CASE)
 
     /**
      * A cover id is five dash-separated segments that spell out its path on

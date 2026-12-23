@@ -45,19 +45,37 @@ object AppleMusicCanvas {
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
         val bearer = token() ?: return null
-
-        // The catalog search is term-based, so fold everything we know into
-        // the term — an artist name alone pulls in their whole discography and
-        // the scoring below then has to reject all of it.
-        val term = buildString {
-            if (!title.contains(artist, ignoreCase = true)) append(artist).append(' ')
-            append(title)
-            if (!album.isNullOrBlank() && !title.contains(album, ignoreCase = true)) {
-                append(' ').append(album)
+        val stores = if (storefront == "us") listOf("us") else listOf(storefront, "us")
+        val primaryArtist = splitArtists(artist).firstOrNull() ?: artist
+        val queries = buildList {
+            add(
+                buildString {
+                    if (!title.contains(artist, ignoreCase = true)) append(artist).append(' ')
+                    append(title)
+                    if (!album.isNullOrBlank() && !title.contains(album, ignoreCase = true)) {
+                        append(' ').append(album)
+                    }
+                },
+            )
+            if (!album.isNullOrBlank()) add("$primaryArtist $title")
+        }
+        for (store in stores) {
+            for (term in queries) {
+                searchInStore(store, term, title, artist, album, bearer)?.let { return it }
             }
         }
+        return null
+    }
 
-        val url = "$AMP/$storefront/search".toHttpUrl().newBuilder()
+    private fun searchInStore(
+        store: String,
+        term: String,
+        title: String,
+        artist: String,
+        album: String?,
+        bearer: String,
+    ): CanvasArtwork? {
+        val url = "$AMP/$store/search".toHttpUrl().newBuilder()
             .addQueryParameter("term", term)
             .addQueryParameter("types", "songs")
             .addQueryParameter("limit", "10")
@@ -116,9 +134,17 @@ object AppleMusicCanvas {
      */
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
         val bearer = token() ?: return null
+        val stores = if (storefront == "us") listOf("us") else listOf(storefront, "us")
+        for (store in stores) {
+            searchAlbumInStore(store, album, artist, bearer)?.let { return it }
+        }
+        return null
+    }
+
+    private fun searchAlbumInStore(store: String, album: String, artist: String, bearer: String): CanvasArtwork? {
         val term = if (album.contains(artist, ignoreCase = true)) album else "$artist $album"
 
-        val url = "$AMP/$storefront/search".toHttpUrl().newBuilder()
+        val url = "$AMP/$store/search".toHttpUrl().newBuilder()
             .addQueryParameter("term", term)
             .addQueryParameter("types", "albums")
             .addQueryParameter("limit", "10")
@@ -199,9 +225,11 @@ object AppleMusicCanvas {
         val wanted = splitArtists(artist)
         val credited = splitArtists(hitArtist)
         if (wanted.isEmpty() || credited.isEmpty()) return null
-        if (!wanted.all { want -> credited.any { it == want } }) return null
+        val exactAll = wanted.all { want -> credited.any { it == want } }
+        val primaryMatches = credited.any { it == wanted.first() }
+        if (!exactAll && !primaryMatches) return null
 
-        var score = 10
+        var score = if (exactAll) 10 else 6
 
         val wantTitle = title.normalizeForMatch()
         val hitTitle = hitName.normalizeForMatch()

@@ -1,0 +1,169 @@
+package com.music.bitchord.data.canvas
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
+
+object AppleMusicWebCanvas {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val mvodRegex = Regex("""https://mvod\.itunes\.apple\.com/[^"'\\<\s]+\.m3u8""")
+    private val ambientTagRegex = Regex("""<amp-ambient-video[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    fun search(title: String, artist: String, album: String?): CanvasArtwork? {
+        val term = buildString {
+            append(splitArtists(artist).firstOrNull() ?: artist)
+            append(' ')
+            append(title)
+            if (!album.isNullOrBlank()) append(' ').append(album)
+        }
+        val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", term)
+            .addQueryParameter("entity", "song")
+            .addQueryParameter("limit", "8")
+            .addQueryParameter("country", "us")
+            .build()
+            .toString()
+        val body = canvasGet(url, mapOf("User-Agent" to CANVAS_UA)) ?: return null
+        val results = runCatching { json.parseToJsonElement(body).jsonObject["results"]?.jsonArray }
+            .getOrNull() ?: return null
+        val wantTitle = title.normalizeForMatch()
+        val primaryArtist = splitArtists(artist).firstOrNull() ?: return null
+        val checkedAlbums = HashSet<String>()
+        for (item in results) {
+            val obj = item as? JsonObject ?: continue
+            val hitTitle = obj["trackName"]?.jsonPrimitive?.contentOrNull ?: continue
+            val hitArtist = obj["artistName"]?.jsonPrimitive?.contentOrNull ?: continue
+            val hitAlbum = obj["collectionName"]?.jsonPrimitive?.contentOrNull
+            val albumUrl = obj["collectionViewUrl"]?.jsonPrimitive?.contentOrNull?.substringBefore('?') ?: continue
+            if (!checkedAlbums.add(albumUrl)) continue
+            val titleMatch = hitTitle.normalizeForMatch() == wantTitle ||
+                hitTitle.normalizeForMatch().contains(wantTitle) ||
+                wantTitle.contains(hitTitle.normalizeForMatch())
+            val artistMatch = splitArtists(hitArtist).any { it == primaryArtist }
+            if (!titleMatch || !artistMatch) continue
+            extractFromAlbumPage(albumUrl, hitTitle, hitArtist, hitAlbum)?.let { return it }
+            if (checkedAlbums.size >= 2) break
+        }
+        return null
+    }
+
+    fun searchAlbum(album: String, artist: String): CanvasArtwork? {
+        val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", "$artist $album")
+            .addQueryParameter("entity", "album")
+            .addQueryParameter("limit", "6")
+            .addQueryParameter("country", "us")
+            .build()
+            .toString()
+        val body = canvasGet(url, mapOf("User-Agent" to CANVAS_UA)) ?: return null
+        val results = runCatching { json.parseToJsonElement(body).jsonObject["results"]?.jsonArray }
+            .getOrNull() ?: return null
+        val wantAlbum = album.normalizeForMatch()
+        val primaryArtist = splitArtists(artist).firstOrNull() ?: return null
+        for (item in results) {
+            val obj = item as? JsonObject ?: continue
+            val hitAlbum = obj["collectionName"]?.jsonPrimitive?.contentOrNull ?: continue
+            val hitArtist = obj["artistName"]?.jsonPrimitive?.contentOrNull ?: continue
+            val albumUrl = obj["collectionViewUrl"]?.jsonPrimitive?.contentOrNull?.substringBefore('?') ?: continue
+            if (hitAlbum.normalizeForMatch() != wantAlbum && !hitAlbum.normalizeForMatch().contains(wantAlbum)) continue
+            if (splitArtists(hitArtist).none { it == primaryArtist }) continue
+            extractFromAlbumPage(albumUrl, hitAlbum, hitArtist, hitAlbum)?.let { return it }
+            break
+        }
+        return null
+    }
+
+    private fun extractFromAlbumPage(
+        albumUrl: String,
+        title: String,
+        artist: String,
+        album: String?,
+    ): CanvasArtwork? {
+        val html = canvasGet(albumUrl, mapOf("User-Agent" to CANVAS_UA)) ?: return null
+        extractFromSerializedJson(html, title, artist, album)?.let { return it }
+        val ambientUrl = ambientTagRegex.find(html)?.groupValues?.getOrNull(1)
+        if (!ambientUrl.isNullOrBlank()) {
+            return CanvasArtwork(
+                url = ambientUrl,
+                title = title,
+                artist = artist,
+                album = album,
+                source = CanvasSource.APPLE,
+            )
+        }
+        val mvod = mvodRegex.find(html)?.value ?: return null
+        return CanvasArtwork(
+            url = mvod,
+            title = title,
+            artist = artist,
+            album = album,
+            source = CanvasSource.APPLE,
+        )
+    }
+
+    private fun extractFromSerializedJson(
+        html: String,
+        title: String,
+        artist: String,
+        album: String?,
+    ): CanvasArtwork? {
+        val marker = html.indexOf("id=\"serialized-server-data\"")
+        if (marker < 0) return null
+        val start = html.indexOf('>', marker) + 1
+        val end = html.indexOf("</script>", start)
+        if (start <= 0 || end < 0) return null
+        val root = runCatching { json.parseToJsonElement(html.substring(start, end)) }.getOrNull() ?: return null
+        val videoObj = findEditorialVideo(root) ?: return null
+        val square = videoUrlFor(videoObj, "motionDetailSquare")
+            ?: videoUrlFor(videoObj, "motionSquareVideo1x1")
+            ?: videoUrlFor(videoObj, "motionDetailRaw")
+        val tall = videoUrlFor(videoObj, "motionDetailTall")
+            ?: videoUrlFor(videoObj, "motionTallVideo3x4")
+        val primary = square ?: tall ?: return null
+        val fallback = if (primary == square) tall else square
+        return CanvasArtwork(
+            url = primary,
+            fallbackUrl = fallback,
+            title = title,
+            artist = artist,
+            album = album,
+            source = CanvasSource.APPLE,
+            portraitUrl = tall,
+        )
+    }
+
+    private fun findEditorialVideo(element: JsonElement): JsonObject? {
+        when (element) {
+            is JsonObject -> {
+                val direct = element["editorialVideo"] as? JsonObject
+                if (direct != null && (direct.containsKey("motionDetailSquare") ||
+                        direct.containsKey("motionSquareVideo1x1") ||
+                        direct.containsKey("motionDetailTall") ||
+                        direct.containsKey("motionTallVideo3x4"))
+                ) {
+                    return direct
+                }
+                for ((_, value) in element) {
+                    findEditorialVideo(value)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (item in element) {
+                    findEditorialVideo(item)?.let { return it }
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
+    private fun videoUrlFor(editorial: JsonObject, key: String): String? =
+        (editorial[key] as? JsonObject)?.get("video")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+}
