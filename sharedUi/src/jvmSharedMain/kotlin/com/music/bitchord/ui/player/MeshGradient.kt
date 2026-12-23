@@ -378,7 +378,7 @@ private val artworkPaletteCache = object : LinkedHashMap<String, MeshPalette>(0,
     override fun removeEldestEntry(eldest: Map.Entry<String, MeshPalette>) = size > 8
 }
 
-internal fun cachedArtworkPalette(imageUrl: String?): MeshPalette? = imageUrl?.let(artworkPaletteCache::get)
+fun cachedArtworkPalette(imageUrl: String?): MeshPalette? = imageUrl?.let(artworkPaletteCache::get)
 
 internal suspend fun prefetchArtworkPalette(context: PlatformContext, imageUrl: String): MeshPalette? {
     cachedArtworkPalette(imageUrl)?.let { return it }

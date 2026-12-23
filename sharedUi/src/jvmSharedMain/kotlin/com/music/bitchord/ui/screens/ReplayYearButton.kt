@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.music.bitchord.ui.haptics.HapticsSettings
 import com.music.bitchord.ui.player.PlayerSettings
 import com.music.bitchord.ui.player.rememberArtworkColors
 import kotlinx.coroutines.delay
