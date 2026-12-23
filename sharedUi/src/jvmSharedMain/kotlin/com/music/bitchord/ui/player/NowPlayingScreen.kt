@@ -1580,8 +1580,6 @@ fun NowPlayingScreen(
     // of every close — a sleeve already moving, and the heaviest pass this
     // player has, landing on its second frame.
     val panelFade = remember {
-        // Already up for a player opened onto a panel, as the animated value
-        // this replaces started at its first target.
         Animatable(if (Snapshot.withoutReadObservation { collapseDone }) 1f else 0f)
     }
     LaunchedEffect(Unit) {
@@ -1590,6 +1588,60 @@ fun NowPlayingScreen(
                 if (settled) 1f else 0f,
                 tween(durationMillis = 200, easing = FastOutSlowInEasing),
             )
+        }
+    }
+    val paneReduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val paneSwitchEasing = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
+    var lastPaneIndex by remember {
+        mutableIntStateOf(if (lyricsOpen) -1 else if (queueOpen) 1 else 0)
+    }
+    var horizontalPaneSwap by remember { mutableStateOf(false) }
+    LaunchedEffect(lyricsOpen, queueOpen) {
+        val nextIndex = when {
+            lyricsOpen -> -1
+            queueOpen -> 1
+            else -> 0
+        }
+        horizontalPaneSwap = (lastPaneIndex == -1 && nextIndex == 1) || (lastPaneIndex == 1 && nextIndex == -1)
+        lastPaneIndex = nextIndex
+    }
+    val lyricsPresence = remember {
+        Animatable(if (Snapshot.withoutReadObservation { lyricsOpen && collapseDone }) 1f else 0f)
+    }
+    val queuePresence = remember {
+        Animatable(if (Snapshot.withoutReadObservation { !lyricsOpen && queueOpen && collapseDone }) 1f else 0f)
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { lyricsOpen && collapseDone }.collectLatest { visible ->
+            if (paneReduceMotion) {
+                lyricsPresence.snapTo(if (visible) 1f else 0f)
+            } else {
+                lyricsPresence.animateTo(
+                    targetValue = if (visible) 1f else 0f,
+                    animationSpec = if (visible) {
+                        tween(durationMillis = 280, easing = paneSwitchEasing)
+                    } else {
+                        tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    },
+                )
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { (!lyricsOpen && queueOpen && collapseDone) to queueDragging }.collectLatest { (visible, dragging) ->
+            if (dragging) return@collectLatest
+            if (paneReduceMotion) {
+                queuePresence.snapTo(if (visible) 1f else 0f)
+            } else {
+                queuePresence.animateTo(
+                    targetValue = if (visible) 1f else 0f,
+                    animationSpec = if (visible) {
+                        tween(durationMillis = 280, easing = paneSwitchEasing)
+                    } else {
+                        tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    },
+                )
+            }
         }
     }
     // Full-bleed is a phone idiom. What the width has to rule out is a player
@@ -4373,27 +4425,26 @@ fun NowPlayingScreen(
                         // panel, and doesn't then listen for the sleeve leaving the
                         // header — which is its first frame of moving.
                         val lyricsPanelVisible = lyricsOpen && collapseDone
-                        if (lyricsPanelVisible || playerPrewarmStage >= 2) {
+                        val lyricsVisibleNow = lyricsPanelVisible || lyricsPresence.value > 0.005f
+                        if (lyricsVisibleNow || playerPrewarmStage >= 2) {
                                 LyricsTranslationMotion(
                                     trigger = lyricsTranslation.transition,
                                     reduceMotion = lyricsTranslation.reduceMotion,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(top = HEADER_HEIGHT)
-                                        // Keep the prepared list measured but completely
-                                        // outside hit-testing/drawing until it is needed.
                                         .offset {
-                                            if (lyricsPanelVisible) IntOffset.Zero else IntOffset(100_000, 0)
+                                            if (lyricsVisibleNow) IntOffset.Zero else IntOffset(100_000, 0)
                                         }
-                                        // Arrives after the sleeve has finished collapsing
-                                        // into the header rather than during — see
-                                        // [collapseDone]. Fading lyrics in over a sleeve
-                                        // still mid-collapse doubled the same movement in
-                                        // two places on screen at once, and composing them
-                                        // there was what made the collapse stutter.
-                                        .graphicsLayer { alpha = if (lyricsPanelVisible) panelFade.value else 0f }
-                                        // Above the mesh, so the share bar frosts the words
-                                        // under it and not just the backdrop.
+                                        .graphicsLayer {
+                                            val t = lyricsPresence.value
+                                            alpha = t
+                                            val scale = 0.975f + 0.025f * t
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = if (horizontalPaneSwap) (1f - t) * -28.dp.toPx() else 0f
+                                            translationY = if (!horizontalPaneSwap) (1f - t) * 18.dp.toPx() else 0f
+                                        }
                                         .then(if (!frostOff) Modifier.hazeSource(queueHaze, zIndex = 1f) else Modifier),
                                 ) { particleProgress ->
                                     LyricsPanel(
@@ -4485,8 +4536,8 @@ fun NowPlayingScreen(
                         val queueDeckInset = (queueContentHeight - maxHeight).coerceAtLeast(0.dp)
                         val queuePanelVisible = !lyricsOpen &&
                             (queueDragging || (queueOpen && queueShowing && collapseDone))
-                        if (queuePanelVisible || playerPrewarmStage >= 3 || queuePaneMounted) {
-                            // Keep the pane prewarmed even if it was first opened on demand.
+                        val queueVisibleNow = queuePanelVisible || queuePresence.value > 0.005f
+                        if (queueVisibleNow || playerPrewarmStage >= 3 || queuePaneMounted) {
                             SideEffect { queuePaneMounted = true }
                             Column(
                                 modifier = Modifier
@@ -4496,28 +4547,29 @@ fun NowPlayingScreen(
                                         val placeable = measurable.measure(
                                             constraints.copy(minHeight = height, maxHeight = height),
                                         )
-                                        // Keep the parent's allocation for deck placement, but
-                                        // never resize the queue's measured viewport mid-fling.
                                         layout(placeable.width, constraints.maxHeight) {
                                             placeable.placeRelative(0, 0)
                                         }
                                     }
                                     .padding(top = HEADER_HEIGHT)
                                     .offset {
-                                        if (queuePanelVisible) IntOffset.Zero else IntOffset(100_000, 0)
+                                        if (queueVisibleNow) IntOffset.Zero else IntOffset(100_000, 0)
                                     }
                                     .graphicsLayer {
-                                        alpha = if (!queuePanelVisible) {
-                                            0f
-                                        } else if (queueDragging) {
-                                            ((queueSlide.floatValue - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                                        if (queueDragging) {
+                                            alpha = ((queueSlide.floatValue - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                                            translationX = 0f
+                                            translationY = (1f - queueSlide.floatValue) * 26.dp.toPx()
+                                            scaleX = 1f
+                                            scaleY = 1f
                                         } else {
-                                            panelFade.value
-                                        }
-                                        translationY = if (queuePanelVisible) {
-                                            (1f - queueSlide.floatValue) * 26.dp.toPx()
-                                        } else {
-                                            0f
+                                            val t = queuePresence.value
+                                            alpha = t
+                                            val scale = 0.975f + 0.025f * t
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = if (horizontalPaneSwap) (1f - t) * 28.dp.toPx() else 0f
+                                            translationY = if (!horizontalPaneSwap) (1f - t) * 18.dp.toPx() else 0f
                                         }
                                     },
                             ) {

@@ -4,10 +4,15 @@ import com.music.bitchord.sharedui.resources.*
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -198,15 +203,16 @@ internal fun LandscapePlayerLayout(
                     actions()
                 }
 
+                val paneEasing = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
                 AnimatedContent(
                     targetState = pane,
                     transitionSpec = {
-                        fadeIn(
-                            tween(
-                                LANDSCAPE_PANE_FADE_IN_MS,
-                                delayMillis = LANDSCAPE_PANE_FADE_IN_DELAY_MS,
-                            ),
-                        ) togetherWith fadeOut(tween(LANDSCAPE_PANE_FADE_OUT_MS))
+                        val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (fadeIn(tween(260, delayMillis = 40, easing = paneEasing)) +
+                            slideInHorizontally(tween(280, easing = paneEasing)) { direction * 32 } +
+                            scaleIn(initialScale = 0.97f, animationSpec = tween(280, easing = paneEasing))) togetherWith
+                            (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { -direction * 32 })
                     },
                     contentAlignment = Alignment.Center,
                     modifier = Modifier

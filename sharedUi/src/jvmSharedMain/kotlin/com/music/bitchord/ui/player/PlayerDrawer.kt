@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -36,7 +37,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +86,7 @@ internal val SCRIM_COLOR = Color.Black.copy(alpha = 0.5f)
  * and little enough that a flick reads as one.
  */
 private const val DISMISS_DRAG_FRACTION = 0.25f
+private const val DRAWER_EXIT_MS = 210
 
 /**
  * The bottom-edge drawer shell every player sheet in this package puts up —
@@ -120,28 +125,36 @@ fun PlayerDrawer(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "playerDrawerOffset",
     )
-    // Fades with the drawer rather than staying at full strength under a sheet
-    // halfway off the screen, which is what makes the drag feel connected.
     val scrimAlpha = if (height > 0) (1f - offset / height).coerceIn(0f, 1f) else 1f
-
-    // Flipped on the first composition so the drawer travels up from the edge
-    // instead of appearing over the player fully formed.
+    val scope = rememberCoroutineScope()
     var shown by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    val scrimFade by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(if (shown) 220 else DRAWER_EXIT_MS, easing = FastOutSlowInEasing),
+        label = "playerDrawerScrim",
+    )
+    val totalScrimAlpha = scrimAlpha * scrimFade
+    val requestDismiss: () -> Unit = {
+        if (!dismissing) {
+            dismissing = true
+            shown = false
+            scope.launch {
+                delay(DRAWER_EXIT_MS.toLong())
+                onDismiss()
+            }
+        }
+    }
+    PlayerBackHandler(enabled = shown && !dismissing, onBack = requestDismiss)
 
-    // The drawer's rows scroll, and that scroll takes the finger before the
-    // drag detector below ever sees it. So a pull down past the top of the
-    // list moves the drawer itself — the way a sheet with a list in it
-    // behaves — and pushing back up returns it before the list scrolls again.
-    // Everything left over is kept here rather than handed on to the player's
-    // sheet, which would otherwise be dragged down along with the drawer.
-    //
-    // Only where scrolling is dragging, though: see [drawerFollowsListScroll].
-    // Where it is not, the connection is left off entirely and the drawer
-    // answers to its own drag alone, because a scroll leftover means something
-    // else there and must not be read as a pull.
     val dismissOnRelease: () -> Unit = {
-        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) onDismiss() else drag = 0f
+        if (height > 0 && drag > height * DISMISS_DRAG_FRACTION) {
+            drag = height.toFloat()
+            requestDismiss()
+        } else {
+            drag = 0f
+        }
     }
     val drawerScroll = remember {
         object : NestedScrollConnection {
@@ -183,18 +196,19 @@ fun PlayerDrawer(
         modifier = modifier
             .fillMaxSize()
             .containSheetGestures()
-            .background(SCRIM_COLOR.copy(alpha = SCRIM_COLOR.alpha * scrimAlpha))
+            .background(SCRIM_COLOR.copy(alpha = SCRIM_COLOR.alpha * totalScrimAlpha))
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
-                onClick = onDismiss,
+                onClick = requestDismiss,
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = shown,
             enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it },
-            exit = slideOutVertically(tween(180)) { it },
+            exit = slideOutVertically(tween(DRAWER_EXIT_MS, easing = FastOutSlowInEasing)) { it } +
+                fadeOut(tween(DRAWER_EXIT_MS - 30)),
         ) {
         Column(
             modifier = Modifier

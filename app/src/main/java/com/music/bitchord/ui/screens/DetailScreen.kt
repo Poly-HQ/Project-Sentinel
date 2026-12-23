@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -182,7 +183,9 @@ import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.graphics.FADE_CURVE_STOPS
 import com.music.bitchord.ui.graphics.smootherStep
+import com.music.bitchord.ui.player.ArtworkMeshBackdrop
 import com.music.bitchord.ui.player.CanvasArtworkPlayer
+import com.music.bitchord.ui.player.rememberArtworkMesh
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlin.math.roundToInt
@@ -437,8 +440,11 @@ fun DetailScreen(
             if (signature != null) return@LaunchedEffect
         }
     }
+    val hasReleaseAmbient = !isArtist && page.thumbnailUrl != null
+    val releaseMesh = rememberArtworkMesh(if (hasReleaseAmbient) page.thumbnailUrl else null)
     val palette = rememberArtworkPalette(
         imageUrl = appleArt?.heroUrl ?: page.thumbnailUrl,
+        dark = if (hasReleaseAmbient) true else MaterialTheme.colorScheme.background.luminance() < 0.5f,
         keyColors = if (disableArtistVideo) appleArt?.stillKeyColors else appleArt?.keyColors(),
     )
 
@@ -563,15 +569,9 @@ fun DetailScreen(
                 // the narrow one it was written for.
                 val artHeight = (maxWidth / ARTIST_PHOTO_RATIO).coerceAtMost(maxHeight * 0.6f)
                 val sleeveSize = (maxWidth * SLEEVE_FRACTION).coerceAtMost(maxHeight * SLEEVE_MAX_HEIGHT)
-                val fullBleedSleeve = fullBleedArtwork && maxWidth <= maxHeight * FULL_BLEED_MAX_HEIGHT
-                // A folder's grid view: the same column count the Library's
-                // "Show all" grids reach at this width.
+                val fullBleedSleeve = (fullBleedArtwork || hasReleaseAmbient) && maxWidth <= maxHeight * FULL_BLEED_MAX_HEIGHT
                 val gridColumns = libraryGrid(maxWidth - PAGE_GUTTER * 2).columns
 
-                // The artist photo is drawn behind the list rather than in it, so
-                // both need to agree on its height without being able to ask each
-                // other — see [artHeight]. A release has no such layer: its sleeve
-                // is an ordinary item at the top of the list.
                 if (isArtist) {
                     PageBackground(
                         page = page,
@@ -582,6 +582,26 @@ fun DetailScreen(
                         heroUrl = appleArt?.heroUrl,
                         modifier = Modifier.matchParentSize(),
                     )
+                } else if (hasReleaseAmbient) {
+                    Box(Modifier.matchParentSize()) {
+                        ArtworkMeshBackdrop(
+                            mesh = releaseMesh,
+                            modifier = Modifier.matchParentSize(),
+                            fallback = palette.background,
+                        )
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Black.copy(alpha = 0.28f),
+                                        0.42f to Color.Black.copy(alpha = 0.54f),
+                                        0.78f to Color.Black.copy(alpha = 0.74f),
+                                        1.0f to Color.Black.copy(alpha = 0.86f),
+                                    ),
+                                ),
+                        )
+                    }
                 }
 
                 if (reorder != null) {
