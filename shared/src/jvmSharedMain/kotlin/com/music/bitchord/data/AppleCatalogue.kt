@@ -43,7 +43,7 @@ object AppleCatalogue {
         matchKey(
             title.substringBefore(" (").substringBefore(" [")
                 .removeSuffix(" - Single").removeSuffix(" - EP"),
-        ).takeIf { it.length >= 4 }
+        ).takeIf { it.length >= 3 }
 
     /** [titles] as the keys [sharesTitles] compares; empty means nothing to prove with. */
     fun keys(titles: Collection<String>): Set<String> = titles.mapNotNullTo(HashSet(), ::titleKey)
@@ -65,7 +65,10 @@ object AppleCatalogue {
         return rows.any { row ->
             val o = row.jsonObject
             listOf("trackName", "collectionName").any { field ->
-                o[field]?.jsonPrimitive?.content?.let(::titleKey) in keys
+                val candidate = o[field]?.jsonPrimitive?.content?.let(::titleKey) ?: return@any false
+                candidate in keys || keys.any { key ->
+                    key.length >= 6 && candidate.length >= 6 && (candidate.contains(key) || key.contains(candidate))
+                }
             }
         }
     }

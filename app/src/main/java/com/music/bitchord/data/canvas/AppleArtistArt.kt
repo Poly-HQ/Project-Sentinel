@@ -1,5 +1,6 @@
 package com.music.bitchord.data.canvas
 
+import android.content.Context
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.AppleCatalogue
 import com.music.bitchord.data.Http
@@ -8,12 +9,16 @@ import com.music.bitchord.data.model.UiState
 import androidx.compose.ui.graphics.Color
 import com.music.bitchord.ui.theme.ArtworkKeyColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -63,18 +68,92 @@ fun AppleArtistArt.keyColors() = ArtworkKeyColors(Color(background), Color(accen
 object AppleArtistArtRepository {
 
     private const val TAG = "AppleArtistArt"
-    private const val CACHE_SIZE = 64
+    private const val CACHE_SIZE = 128
+    private const val DISK_CACHE_FILE = "apple_artist_art.json"
+    private const val DISK_TTL_MS = 7L * 24 * 60 * 60 * 1000L
     private const val HERO_WIDTH = 1200
     private const val LOGO_WIDTH = 1000
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
-    private class Entry(val art: AppleArtistArt?)
+    private class Entry(val art: AppleArtistArt?, val verified: Boolean = true, val savedAtMs: Long = System.currentTimeMillis())
+
+    @Volatile
+    private var diskFile: File? = null
 
     private val cache = object : LinkedHashMap<String, Entry>(CACHE_SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) =
             size > CACHE_SIZE
+    }
+
+    fun init(context: Context) {
+        val file = File(context.applicationContext.cacheDir, DISK_CACHE_FILE)
+        diskFile = file
+        runCatching {
+            if (!file.exists()) return
+            val now = System.currentTimeMillis()
+            val root = JSONObject(file.readText())
+            val keys = root.keys()
+            synchronized(cache) {
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val obj = root.optJSONObject(id) ?: continue
+                    val savedAt = obj.optLong("savedAtMs", 0L)
+                    if (now - savedAt > DISK_TTL_MS) continue
+                    val artObj = obj.optJSONObject("art")
+                    val art = artObj?.let { decodeArt(it) }
+                    cache[id] = Entry(art = art, verified = obj.optBoolean("verified", true), savedAtMs = savedAt)
+                }
+            }
+        }
+    }
+
+    private fun persistDisk() {
+        val file = diskFile ?: return
+        runCatching {
+            val root = JSONObject()
+            synchronized(cache) {
+                for ((id, entry) in cache) {
+                    if (!entry.verified && entry.art == null) continue
+                    val obj = JSONObject()
+                    obj.put("savedAtMs", entry.savedAtMs)
+                    obj.put("verified", entry.verified)
+                    entry.art?.let { obj.put("art", encodeArt(it)) }
+                    root.put(id, obj)
+                }
+            }
+            file.writeText(root.toString())
+        }
+    }
+
+    private fun encodeArt(art: AppleArtistArt): JSONObject = JSONObject().apply {
+        put("heroUrl", art.heroUrl)
+        if (art.logoUrl != null) put("logoUrl", art.logoUrl)
+        put("logoAspect", art.logoAspect.toDouble())
+        if (art.videoUrl != null) put("videoUrl", art.videoUrl)
+        put("background", art.background)
+        put("accent", art.accent)
+        if (art.keyColor != null) put("keyColor", art.keyColor)
+    }
+
+    private fun decodeArt(obj: JSONObject): AppleArtistArt? {
+        val heroUrl = obj.optString("heroUrl").takeIf { it.isNotBlank() } ?: return null
+        val background = obj.optInt("background")
+        val accent = obj.optInt("accent", background)
+        val logoUrl = obj.optString("logoUrl").takeIf { it.isNotBlank() }
+        val videoUrl = obj.optString("videoUrl").takeIf { it.isNotBlank() }
+        val keyColor = if (obj.has("keyColor")) obj.optInt("keyColor") else null
+        return AppleArtistArt(
+            heroUrl = heroUrl,
+            logoUrl = logoUrl,
+            logoAspect = obj.optDouble("logoAspect", 1.0).toFloat(),
+            videoUrl = videoUrl,
+            background = background,
+            accent = accent,
+            stillKeyColors = ArtworkKeyColors(Color(background), Color(accent)),
+            keyColor = keyColor,
+        )
     }
 
     private val _updates = MutableStateFlow(0)
@@ -109,49 +188,54 @@ object AppleArtistArtRepository {
     ): AppleArtistArt? {
         val key = artistName.normalized()
         if (key.isEmpty()) return null
-        synchronized(cache) { cache[browseId] }?.let { return it.art }
         val titles = AppleCatalogue.keys(runCatching { catalogue() }.getOrDefault(emptyList()))
-        if (titles.isEmpty()) return null
-
-        // Null here is a network hiccup, not an answer — only a settled result
-        // (including a genuine "no logo") is worth remembering.
+        synchronized(cache) {
+            cache[browseId]?.let { existing ->
+                if (existing.art != null || existing.verified || titles.isEmpty()) return existing.art
+            }
+        }
         val entry = withContext(Dispatchers.IO) {
             runCatching { lookup(artistName, key, titles) }
                 .onFailure { Log.d(TAG, "lookup failed for $artistName: $it") }
                 .getOrNull()
         } ?: return null
-        synchronized(cache) { cache[browseId] = entry }
-        _updates.value++
+        if (entry.art != null || entry.verified) {
+            synchronized(cache) { cache[browseId] = entry }
+            withContext(Dispatchers.IO) { persistDisk() }
+            _updates.value++
+        }
         return entry.art
     }
 
-    private fun lookup(artistName: String, key: String, titles: Set<String>): Entry? {
+    private suspend fun lookup(artistName: String, key: String, titles: Set<String>): Entry? {
         val search = get(
             "https://itunes.apple.com/search?term=${URLEncoder.encode(artistName, "UTF-8")}" +
-                "&entity=musicArtist&limit=5",
+                "&entity=musicArtist&limit=10&country=us",
         ) ?: return null
         val results = JSONObject(search).optJSONArray("results") ?: JSONArray()
-        var page: String? = null
+        val exactCandidates = mutableListOf<Pair<Long, String>>()
         for (i in 0 until results.length()) {
             val r = results.getJSONObject(i)
-            if (r.optString("artistName").normalized() != key) continue
+            val norm = r.optString("artistName").normalized()
+            if (norm != key) continue
             val id = r.optLong("artistId").takeIf { it > 0 } ?: continue
-            // Every same-named candidate is checked, not just the first: the one
-            // Apple ranks highest is often the wrong one of two.
-            if (!AppleCatalogue.sharesTitles(id, titles)) {
-                Log.d(TAG, "$artistName: Apple ${r.optString("artistName")} ($id) shares no titles, skipped")
-                continue
-            }
-            // The link carries the artist's slug; the bare id answers with
-            // a redirect to it, one more round trip for the same page.
-            page = r.optString("artistLinkUrl").substringBefore('?').takeIf { it.isNotBlank() }
+            val url = r.optString("artistLinkUrl").substringBefore('?').takeIf { it.isNotBlank() }
                 ?: "https://music.apple.com/us/artist/$id"
-            break
+            exactCandidates += id to url
         }
-        if (page == null) return Entry(null)
-
+        val page = when {
+            exactCandidates.isEmpty() -> return Entry(null, verified = titles.isNotEmpty())
+            titles.isEmpty() -> exactCandidates.first().second
+            else -> coroutineScope {
+                exactCandidates.map { (id, url) ->
+                    async(Dispatchers.IO) {
+                        if (runCatching { AppleCatalogue.sharesTitles(id, titles) }.getOrDefault(false)) url else null
+                    }
+                }.awaitAll().firstOrNull { it != null }
+            } ?: return Entry(null, verified = true)
+        }
         val html = get(page) ?: return null
-        return Entry(parse(html))
+        return Entry(parse(html), verified = titles.isNotEmpty())
     }
 
     private fun parse(html: String): AppleArtistArt? {
