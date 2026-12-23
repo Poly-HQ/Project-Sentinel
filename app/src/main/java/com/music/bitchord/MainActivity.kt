@@ -4587,6 +4587,8 @@ private fun BitChordApp(
                                 dock = activeDock,
                                 pull = playerSheetMotion.takeIf { !reducePlayerMotion },
                                 modifier = Modifier.fillMaxWidth(),
+                                previousSong = player.queue.getOrNull(player.queueIndex - 1),
+                                nextSong = player.queue.getOrNull(player.queueIndex + 1),
                                 autoMixArtwork = miniArtwork,
                             )
                             Spacer(Modifier.height(8.dp))

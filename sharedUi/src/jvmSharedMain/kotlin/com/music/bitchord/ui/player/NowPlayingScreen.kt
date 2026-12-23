@@ -2659,17 +2659,7 @@ fun NowPlayingScreen(
                                     animationsActive = !panelOpen,
                                 )
                             },
-                            volume = if (hideVolumeBar) {
-                                null
-                            } else {
-                                {
-                                    VolumeRow(
-                                        value = { volume.level.value },
-                                        onValueChange = onVolumeChange,
-                                        onValueChangeFinished = onVolumeChangeFinished,
-                                    )
-                                }
-                            },
+                            volume = null,
                         )
                     },
                     lyricsPane = {
@@ -2692,11 +2682,11 @@ fun NowPlayingScreen(
                                     hazeState = queueHaze,
                                 )
                             },
-                            romanizationToggle = {
-                                LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
-                            },
+                            romanizationToggle = {},
                             translationToggle = {
-                                LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = false)
+                                if (karaokeFeature) {
+                                    KaraokeControl(enabled = lyricsTranslation.displayedLyrics.isNotEmpty())
+                                }
                             },
                         ) { panelModifier ->
                             LyricsTranslationMotion(
@@ -4447,27 +4437,15 @@ fun NowPlayingScreen(
                                 animationSpec = tween(if (translateShown) 220 else 160),
                                 label = "translateFade",
                             )
-                            if (translateFade > 0.01f && !lyricPicker.picking) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .graphicsLayer { alpha = translateFade },
-                                ) {
-                                    // Not tappable on the way out: a disc at 20%
-                                    // opacity is on its way to gone, not a target.
-                                    LyricsToggles(
-                                        lyricsTranslation, lyrics, karaokeFeature, left = true,
-                                        enabled = translateShown,
-                                    )
-                                }
+                            if (translateFade > 0.01f && !lyricPicker.picking && karaokeFeature) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomEnd)
                                         .graphicsLayer { alpha = translateFade },
                                 ) {
-                                    LyricsToggles(
-                                        lyricsTranslation, lyrics, karaokeFeature, left = false,
-                                        enabled = translateShown, onKaraokeTouch = { lyricsControlsTouches++ },
+                                    KaraokeControl(
+                                        enabled = translateShown,
+                                        onTouch = { lyricsControlsTouches++ },
                                     )
                                 }
                             }
@@ -4718,38 +4696,11 @@ fun NowPlayingScreen(
                                 (!spotifyCanvasPresentation || spotifyCanvasControlsOpen || mixing),
                         )
                     }
-                    if (!hideVolumeBar) {
-                        // The transport rides midway between the two blocks it
-                        // separates: the scrubber above it, and the volume bar and
-                        // toggle row below, which sit close enough together to read
-                        // as one. Both of its own gaps take half the spread, so on a
-                        // tall screen it holds the centre rather than drifting up
-                        // under the seek bar.
-                        Spacer(Modifier.height(8.dp + controlSpread / 2))
-                        transport()
-                        Spacer(Modifier.height(12.dp + controlSpread / 2))
-                        VolumeRow(
-                            value = { volume.level.value },
-                            onValueChange = onVolumeChange,
-                            onValueChangeFinished = onVolumeChangeFinished,
-                        )
-                        // The volume slider already has 13dp below its drawn track.
-                        // Balance that invisible inset with the caption gap below the icons.
-                        Spacer(Modifier.height(6.dp))
-                    } else {
-                        // No volume bar: the transport centres itself in the whole run
-                        // between the scrubber and the bottom row instead. The run is
-                        // exactly as tall as with the bar, so the half-player's height
-                        // never depends on the setting — only where the transport sits.
-                        // The scrubber draws its times 9dp above their slot, which
-                        // leaves that much more visible room above; half of it moves
-                        // from the top gap to the bottom one.
-                        val run = 8.dp + 12.dp + 6.dp + controlSpread + VOLUME_ROW_HEIGHT
-                        val lift = SCRUBBER_LABEL_LIFT / 2
-                        Spacer(Modifier.height(run / 2 - lift))
-                        transport()
-                        Spacer(Modifier.height(run / 2 + lift))
-                    }
+                    val run = 8.dp + 12.dp + 6.dp + controlSpread + VOLUME_ROW_HEIGHT
+                    val lift = SCRUBBER_LABEL_LIFT / 2
+                    Spacer(Modifier.height(run / 2 - lift))
+                    transport()
+                    Spacer(Modifier.height(run / 2 + lift))
 
                     playerActions()
                     Spacer(Modifier.height(18.dp))

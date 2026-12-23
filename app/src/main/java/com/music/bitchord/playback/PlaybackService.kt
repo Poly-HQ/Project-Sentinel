@@ -2364,6 +2364,7 @@ class PlaybackService : MediaLibraryService() {
             MediaLibraryCallback(),
         )
             .setId(SESSION_ID)
+            .setBitmapLoader(CoilBitmapLoader(this, scope))
             .setSessionActivity(sessionActivity())
             .setSessionExtras(transportSlotReservations())
             // Media3 otherwise republishes the platform playback state every 3 s while playing,

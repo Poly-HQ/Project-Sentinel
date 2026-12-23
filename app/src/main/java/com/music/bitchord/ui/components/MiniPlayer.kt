@@ -5,9 +5,12 @@ import com.music.bitchord.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -29,11 +32,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -215,21 +222,19 @@ internal fun Modifier.miniPlayerGestures(
     pull: MiniPlayerPull?,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
-    /** Listening in a party whose host holds the controls. Swipes say so instead of skipping. */
     locked: Boolean = false,
     onBlocked: () -> Unit = {},
+    onHorizontalDrag: ((Float) -> Unit)? = null,
+    onHorizontalDragEnd: ((draggedPx: Float, thresholdPx: Float) -> Boolean)? = null,
 ): Modifier {
-    // Playback state updates can recompose the bar while a finger is down.
-    // Keep the gesture coroutine alive through those updates while still
-    // dispatching to the latest controller callbacks when the drag finishes.
     val currentPull by rememberUpdatedState(pull)
     val currentOnNext by rememberUpdatedState(onNext)
     val currentOnPrevious by rememberUpdatedState(onPrevious)
     val currentLocked by rememberUpdatedState(locked)
     val currentOnBlocked by rememberUpdatedState(onBlocked)
+    val currentOnHorizontalDrag by rememberUpdatedState(onHorizontalDrag)
+    val currentOnHorizontalDragEnd by rememberUpdatedState(onHorizontalDragEnd)
     val scope = rememberCoroutineScope()
-    // Read at draw only, in the layer below: a pull moves the bar without
-    // recomposing it.
     val lift = remember { mutableFloatStateOf(0f) }
     val settle = remember { arrayOfNulls<Job>(1) }
     return pointerInput(Unit) {
@@ -239,20 +244,15 @@ internal fun Modifier.miniPlayerGestures(
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val pointer = down.id
-            // Up to the slop: which way this is heading, or nothing at all.
             var start: PointerInputChange? = null
             var vertical = false
             while (start == null) {
                 val change = awaitPointerEvent().changes.firstOrNull { it.id == pointer }
                     ?: return@awaitEachGesture
-                // Lifted inside the slop is a tap, and the tap is the clickable's.
                 if (!change.pressed || change.isConsumed) return@awaitEachGesture
                 val moved = change.position - down.position
                 if (moved.getDistance() < viewConfiguration.touchSlop) continue
                 vertical = moved.y < 0f && abs(moved.x) < -moved.y * PULL_BIAS
-                // Downwards has nothing to do on the bar, and nor has a pull
-                // with no player to pull: left as they always were, a drag that
-                // ends inside the bar still counts as its tap.
                 if (!vertical && abs(moved.x) < abs(moved.y)) return@awaitEachGesture
                 if (vertical && currentPull == null) return@awaitEachGesture
                 change.consume()
@@ -262,12 +262,14 @@ internal fun Modifier.miniPlayerGestures(
 
             if (!vertical) {
                 var dragged = slopped.position.x - down.position.x
-                // Read before consuming: a consumed change reports no movement.
+                currentOnHorizontalDrag?.invoke(dragged)
                 val finished = drag(pointer) { change ->
                     dragged += change.positionChange().x
+                    currentOnHorizontalDrag?.invoke(dragged)
                     change.consume()
                 }
-                if (!finished) return@awaitEachGesture
+                val handled = currentOnHorizontalDragEnd?.invoke(if (finished) dragged else 0f, trackThreshold) == true
+                if (!finished || handled) return@awaitEachGesture
                 val crossed = dragged <= -trackThreshold || dragged >= trackThreshold
                 when {
                     currentLocked -> if (crossed) currentOnBlocked()
@@ -282,10 +284,6 @@ internal fun Modifier.miniPlayerGestures(
             val tracker = VelocityTracker()
             tracker.addPointerInputChange(down)
             tracker.addPointerInputChange(slopped)
-            // The player gets all of it from the touch down, slop included, so
-            // it starts out level with the finger. The bar starts from here,
-            // from nothing: lifted by the slop as well, it jumped a few pixels
-            // in one frame before it began to follow.
             target.drag(slopped.position.y - down.position.y)
             var pulled = 0f
             val finished = drag(pointer) { change ->
@@ -299,8 +297,6 @@ internal fun Modifier.miniPlayerGestures(
             target.release(
                 if (finished) tracker.calculateVelocity().y.coerceIn(-maxVelocity, maxVelocity) else 0f,
             )
-            // Let go, the bar springs home: under the player on its way up, or
-            // in full view if the pull fell short and the player went back.
             val from = lift.floatValue
             settle[0] = scope.launch {
                 animate(
@@ -359,16 +355,14 @@ fun MiniPlayer(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onExpand: () -> Unit,
-    /** @see com.music.bitchord.data.listentogether.ListenTogether.State.controlsLocked */
     controlsLocked: Boolean = false,
     onBlockedControl: () -> Unit = {},
-    /** Where the player's artwork lands when it closes into this bar. */
     dock: PlayerDock? = null,
-    /** Dragging the bar up into the player. */
     pull: MiniPlayerPull? = null,
-    /** False while the expanded player covers this bar. */
     animationsActive: Boolean = true,
     modifier: Modifier = Modifier,
+    previousSong: Song? = null,
+    nextSong: Song? = null,
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
 ) {
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -380,15 +374,23 @@ fun MiniPlayer(
         active = animationsActive && !isLoading,
         reduceMotion = reduceAnimation,
     )
-    // percent rather than a dp figure, so the corner stays exactly half the
-    // height if the row's contents ever change it — which is what keeps a pill
-    // a pill instead of a rounded rectangle. Same idiom as [FloatingBottomBar]
-    // directly below it, so the two shapes are the same family.
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = RoundedCornerShape(18.dp)
+    val scope = rememberCoroutineScope()
+    val swipeOffsetX = remember { Animatable(0f) }
+    var barWidthPx by remember { mutableFloatStateOf(0f) }
+    var swipeJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(song.videoId) {
+        if (swipeOffsetX.value != 0f) {
+            swipeJob?.cancel()
+            swipeOffsetX.snapTo(0f)
+        }
+    }
+
     Box(
         modifier = modifier
             .padding(horizontal = BAR_GUTTER)
-            // Ahead of the surface, so a pull lifts the whole of it, frost and all.
+            .onSizeChanged { barWidthPx = it.width.toFloat() }
             .miniPlayerGestures(
                 pull = pull,
                 onNext = {
@@ -401,6 +403,62 @@ fun MiniPlayer(
                 },
                 locked = controlsLocked,
                 onBlocked = onBlockedControl,
+                onHorizontalDrag = { dragged ->
+                    if (controlsLocked || reduceAnimation) return@miniPlayerGestures
+                    val canLeft = nextSong != null
+                    val canRight = previousSong != null
+                    val target = when {
+                        dragged < 0f && !canLeft -> dragged * 0.2f
+                        dragged > 0f && !canRight -> dragged * 0.2f
+                        else -> dragged
+                    }
+                    swipeJob?.cancel()
+                    scope.launch { swipeOffsetX.snapTo(target) }
+                },
+                onHorizontalDragEnd = { dragged, threshold ->
+                    val crossedLeft = dragged <= -threshold
+                    val crossedRight = dragged >= threshold
+                    val width = barWidthPx.takeIf { it > 0f } ?: 1f
+                    when {
+                        controlsLocked -> {
+                            swipeJob?.cancel()
+                            swipeJob = scope.launch {
+                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow))
+                            }
+                            if (crossedLeft || crossedRight) onBlockedControl()
+                            true
+                        }
+                        crossedLeft && nextSong != null && !reduceAnimation -> {
+                            haptics.play(Haptic.SkipNext)
+                            swipeJob?.cancel()
+                            swipeJob = scope.launch {
+                                swipeOffsetX.animateTo(-width, tween(210, easing = FastOutSlowInEasing))
+                                onNext()
+                                swipeOffsetX.snapTo(0f)
+                            }
+                            true
+                        }
+                        crossedRight && previousSong != null && !reduceAnimation -> {
+                            haptics.play(Haptic.SkipPrevious)
+                            swipeJob?.cancel()
+                            swipeJob = scope.launch {
+                                swipeOffsetX.animateTo(width, tween(210, easing = FastOutSlowInEasing))
+                                onPrevious()
+                                swipeOffsetX.snapTo(0f)
+                            }
+                            true
+                        }
+                        else -> {
+                            if (!reduceAnimation && swipeOffsetX.value != 0f) {
+                                swipeJob?.cancel()
+                                swipeJob = scope.launch {
+                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                            false
+                        }
+                    }
+                },
             )
             .clip(shape)
             .then(
@@ -413,23 +471,36 @@ fun MiniPlayer(
                     )
                 },
             )
-            .border(0.5.dp, Color.White.copy(alpha = 0.10f), shape)
-            // Deliberately silent: the whole bar is the target, so it catches
-            // stray taps meant for the page behind it, and the sheet rising is
-            // its own confirmation. The glyphs on it still buzz.
+            .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
             .clickable(onClick = onExpand),
     ) {
+        val offset = swipeOffsetX.value
+        if (offset < -1f && nextSong != null && barWidthPx > 0f) {
+            MiniPlayerPreviewRow(
+                song = nextSong,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { translationX = barWidthPx + offset },
+            )
+        }
+        if (offset > 1f && previousSong != null && barWidthPx > 0f) {
+            MiniPlayerPreviewRow(
+                song = previousSong,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { translationX = -barWidthPx + offset },
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { translationX = offset }
                 .padding(
                     horizontal = ROW_PADDING_HORIZONTAL,
                     vertical = ROW_PADDING_VERTICAL,
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // A music video plays here at its own 16:9, as the web player's
-            // mini player does, rather than cropped into the square cover.
             val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
             val artWidth by animateDpAsState(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
@@ -444,9 +515,6 @@ fun MiniPlayer(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 MiniPlayerArtwork(song, autoMixArtwork)
-                // A music video keeps playing in the cover's place, cropped to
-                // it, as the web player's mini player does — the full player,
-                // when it is up, takes the picture over.
                 if (showsPicture) {
                     AndroidMusicVideo(
                         videoId = song.videoId,
@@ -459,8 +527,6 @@ fun MiniPlayer(
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                // The badge in the artist line's colour and a long line faded
-                // out at its end, as on the glass bar's mini player.
                 ExplicitSongTitle(
                     song = song,
                     style = MaterialTheme.typography.titleMedium,
@@ -504,8 +570,6 @@ fun MiniPlayer(
                 }
             }
             Spacer(Modifier.width(TRANSPORT_GAP))
-            // Faded and inert rather than removed while the host holds the
-            // controls, so the bar keeps its shape — see [controlsLocked].
             IconButton(
                 onClick = {
                     haptics.play(Haptic.SkipNext)
@@ -522,6 +586,44 @@ fun MiniPlayer(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerPreviewRow(song: Song, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .padding(
+                horizontal = ROW_PADDING_HORIZONTAL,
+                vertical = ROW_PADDING_VERTICAL,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(ART_CORNER))
+                .thumbnailBorder(RoundedCornerShape(ART_CORNER))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            MiniPlayerArtwork(song, autoMixArtwork = null)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            ExplicitSongTitle(
+                song = song,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                badgeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                fadeOverflow = true,
+            )
+            FadingLine(
+                text = song.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(GLYPH_SLOT + TRANSPORT_GAP + GLYPH_SLOT))
     }
 }
 

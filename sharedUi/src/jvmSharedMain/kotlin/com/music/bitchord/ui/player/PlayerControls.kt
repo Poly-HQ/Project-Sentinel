@@ -389,11 +389,13 @@ internal fun PlaybackQualityLabel(
     // should keep saying "loading" through that stretch rather than going
     // blank only to possibly say "loading" again a moment later.
     val racingLossless by NerdStats.racingLossless.collectAsStateWithLifecycle()
+    val spatialAudio by PlayerSettings.spatialAudio.collectAsStateWithLifecycle()
     LosslessOrStats(
         isLoading = isLoading,
         stillRacing = song.videoId in racingLossless,
         losslessRequested = effectiveQuality == AudioQuality.LOSSLESS,
         nerdStats = nerdStats,
+        spatialAudio = spatialAudio,
         modifier = modifier,
     )
 }
@@ -2311,6 +2313,7 @@ private fun LosslessOrStats(
     stillRacing: Boolean,
     losslessRequested: Boolean,
     nerdStats: NerdStats.Snapshot?,
+    spatialAudio: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -2356,7 +2359,7 @@ private fun LosslessOrStats(
             animated = true,
             modifier = modifier,
         )
-        nerdStats?.isDolbyAtmos == true -> LosslessLabel(
+        nerdStats?.isDolbyAtmos == true || spatialAudio -> LosslessLabel(
             text = "Dolby Atmos",
             animated = true,
             iconPainter = painterResource(Res.drawable.ic_dolby_atmos),
@@ -2472,14 +2475,14 @@ private fun ShimmerText(
         fontWeight = FontWeight.Medium,
         fontSize = (MaterialTheme.typography.labelMedium.fontSize.value + BADGE_SIZE_BUMP).sp,
     ),
-    baseAlpha: Float = 0.55f,
+    baseAlpha: Float = 0.6f,
 ) {
     val transition = rememberInfiniteTransition(label = "lossless-shimmer")
     val progress = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3_000, easing = LinearEasing),
+            animation = tween(durationMillis = 2_400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "lossless-shimmer-progress",
