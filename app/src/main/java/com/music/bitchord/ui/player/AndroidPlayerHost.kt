@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.canvas.CanvasArtwork
@@ -154,6 +155,15 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
     @Composable
     override fun CanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) = AndroidCanvasVideo(spec, modifier)
+
+    @Composable
+    override fun AppleAmbientBackdrop(
+        bitmap: ImageBitmap,
+        timeSeconds: () -> Float,
+        alpha: () -> Float,
+        seamFraction: () -> Float,
+        modifier: Modifier,
+    ): Boolean = AndroidAppleAmbientBackdrop(bitmap, timeSeconds, alpha, seamFraction, modifier)
 
     override val musicVideoSupported: Boolean get() = true
 

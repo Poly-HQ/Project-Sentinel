@@ -344,6 +344,7 @@ private fun PlayerMeshBackdrop(
     modifier: Modifier = Modifier,
     ambient: AutoMixAmbient,
     entry: QueueEntryIdentity?,
+    isPlaying: Boolean = true,
 ) {
     val seed = ambient.incoming?.mesh
     val snapKey = rememberAmbientSnapKey(ambient.snapKey(seed != null))
@@ -373,6 +374,8 @@ private fun PlayerMeshBackdrop(
             currentIsOutgoing = entry == mix?.outgoing,
             directSelection = ambient.direct,
             directStill = ambient.direct != null && frame == null,
+            animated = true,
+            playing = isPlaying,
         )
     }
 }
@@ -2130,6 +2133,7 @@ fun NowPlayingScreen(
     val currentBlurSnapKey = rememberUpdatedState(blurSnapKey)
     val currentBlurIsOutgoing = rememberUpdatedState(coverEntry == blurMix?.outgoing)
     val directBlur = rememberUpdatedState(ambient.direct != null)
+    val currentIsPlaying = rememberUpdatedState(isPlaying)
     val fullArtworkBlurContent = remember {
         movableContentOf<Modifier> { backdropModifier ->
             key(currentBlurSnapKey.value) {
@@ -2137,6 +2141,8 @@ fun NowPlayingScreen(
                     currentFullArtworkBlurImage.value, backdropModifier,
                     currentBlurMix.value, currentBlurIsOutgoing.value,
                     immediate = directBlur.value,
+                    animated = true,
+                    playing = currentIsPlaying.value,
                 )
             }
         }
@@ -2863,6 +2869,7 @@ fun NowPlayingScreen(
                             alpha = {
                                 if (spotifyCanvasPresentation || fullArtworkBackdropAlpha >= 1f) 0f else 1f
                             },
+                            isPlaying = isPlaying,
                         )
                     }
                     fullArtworkBlurContent(

@@ -70,6 +70,15 @@ interface PlayerHost {
     @Composable
     fun CanvasVideo(spec: CanvasVideoSpec, modifier: Modifier)
 
+    @Composable
+    fun AppleAmbientBackdrop(
+        bitmap: ImageBitmap,
+        timeSeconds: () -> Float,
+        alpha: () -> Float,
+        seamFraction: () -> Float,
+        modifier: Modifier,
+    ): Boolean = false
+
     /**
      * Whether this platform shows a music video's picture over the playing
      * audio. False keeps every video surface out of the player altogether.

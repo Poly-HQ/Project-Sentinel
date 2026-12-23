@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -18,19 +19,27 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import com.music.bitchord.ui.rememberIsForeground
 import coil3.compose.LocalPlatformContext
 import com.music.bitchord.ui.graphics.argbPixels
 import com.music.bitchord.ui.graphics.forPixelAccess
@@ -57,8 +66,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.random.Random
 
 /**
@@ -91,7 +103,10 @@ import kotlin.random.Random
  * as the old backdrop draws — would be thirty-six full-screen radial gradients.
  */
 @Immutable
-class ArtworkMesh internal constructor(internal val image: ImageBitmap)
+class ArtworkMesh internal constructor(
+    internal val image: ImageBitmap,
+    internal val flowImage: ImageBitmap = image,
+)
 
 /**
  * One pre-blurred bitmap for the full-cover player backdrop.
@@ -135,7 +150,7 @@ private suspend fun loadFullArtworkBlur(context: PlatformContext, imageUrl: Stri
     val request = artworkPixelsRequest(context, imageUrl, artPx, FULL_BLUR_SOURCE_PX)
     val result = SingletonImageLoader.get(context).execute(request)
     val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return null
-    val ready = withContext(Dispatchers.Default) { bitmap.boxBlurred(FULL_BLUR_PASSES) }
+    val ready = withContext(Dispatchers.Default) { bitmap.vibranceBlurred(FULL_BLUR_PASSES) }
     fullBlurCache[imageUrl] = ready
     return ready
 }
@@ -234,16 +249,29 @@ fun FullArtworkBlurBackdrop(
 
 @Composable
 internal fun FullArtworkBlurBackdrop(
-    image: ImageBitmap?, modifier: Modifier, mix: AutoMixAmbientMix?, currentIsOutgoing: Boolean,
+    image: ImageBitmap?,
+    modifier: Modifier,
+    mix: AutoMixAmbientMix?,
+    currentIsOutgoing: Boolean,
     immediate: Boolean = false,
+    animated: Boolean = true,
+    playing: Boolean = true,
 ) {
+    val clock = rememberAmbientClock(animated = animated, playing = playing)
     Box(modifier = modifier.fillMaxSize().background(FallbackBackdrop)) {
         val history = remember { BlurLayers() }
         val heldTarget = remember(mix) {
             if (mix == null) null else history.target ?: cachedFullArtworkBlur(mix.outgoingUrl)
                 ?: image.takeIf { currentIsOutgoing }
         }
-        FullBlurTrackFade(if (mix == null) image else heldTarget, history, draw = mix == null, immediate = immediate)
+        FullBlurTrackFade(
+            if (mix == null) image else heldTarget,
+            history,
+            draw = mix == null,
+            immediate = immediate,
+            animated = animated,
+            clock = clock,
+        )
         if (mix != null) {
             val held = remember(mix) {
                 history.layers?.map { (bitmap, alpha) -> bitmap to alpha.value }
@@ -251,16 +279,33 @@ internal fun FullArtworkBlurBackdrop(
                         ?: image.takeIf { currentIsOutgoing })?.let { it to 1f })
             }
             held.forEach { (bitmap, opacity) ->
-                FullBlurImage(bitmap, Modifier.fillMaxSize().graphicsLayer { alpha = opacity })
+                if (animated) {
+                    AppleAmbientSurface(
+                        bitmap = bitmap,
+                        timeSeconds = clock,
+                        alpha = { opacity },
+                        seamFraction = { 0f },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    FullBlurImage(bitmap, Modifier.fillMaxSize().graphicsLayer { alpha = opacity })
+                }
             }
             mix.prepared?.blur?.let {
-                FullBlurImage(it, Modifier.fillMaxSize().graphicsLayer { alpha = mix.ease() })
+                if (animated) {
+                    AppleAmbientSurface(
+                        bitmap = it,
+                        timeSeconds = clock,
+                        alpha = { mix.ease() },
+                        seamFraction = { 0f },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    FullBlurImage(it, Modifier.fillMaxSize().graphicsLayer { alpha = mix.ease() })
+                }
             }
         }
 
-        // Everything on this is white: the lyrics, the queue and the main
-        // player's controls. Preserve the cover's colour and layout, but keep
-        // bright sleeves from lowering contrast.
         Canvas(Modifier.fillMaxSize()) { drawRect(brush = FullArtworkScrim) }
     }
 }
@@ -270,9 +315,15 @@ private class BlurLayers {
     var layers: List<Pair<ImageBitmap, State<Float>>>? = null
 }
 
-/** The ordinary Crossfade behavior, with its visible layers accessible for the AutoMix hold. */
 @Composable
-private fun FullBlurTrackFade(image: ImageBitmap?, history: BlurLayers, draw: Boolean, immediate: Boolean) {
+private fun FullBlurTrackFade(
+    image: ImageBitmap?,
+    history: BlurLayers,
+    draw: Boolean,
+    immediate: Boolean,
+    animated: Boolean,
+    clock: () -> Float,
+) {
     val fade = updateTransition(image, label = "preparedBackdropImage")
     val visible = remember { mutableStateListOf(fade.currentState) }
     if (immediate || (fade.currentState == fade.targetState && visible.size > 1)) {
@@ -285,7 +336,19 @@ private fun FullBlurTrackFade(image: ImageBitmap?, history: BlurLayers, draw: Bo
                 if (it == bitmap) 1f else 0f
             }
             bitmap?.let {
-                if (draw) FullBlurImage(it, Modifier.fillMaxSize().graphicsLayer { this.alpha = if (immediate) 1f else alpha.value })
+                if (draw) {
+                    if (animated) {
+                        AppleAmbientSurface(
+                            bitmap = it,
+                            timeSeconds = clock,
+                            alpha = { if (immediate) 1f else alpha.value },
+                            seamFraction = { 0f },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        FullBlurImage(it, Modifier.fillMaxSize().graphicsLayer { this.alpha = if (immediate) 1f else alpha.value })
+                    }
+                }
                 it to alpha
             }
         }
@@ -295,6 +358,82 @@ private fun FullBlurTrackFade(image: ImageBitmap?, history: BlurLayers, draw: Bo
             history.target = image
             history.layers = layers
         }
+    }
+}
+
+@Composable
+private fun rememberAmbientClock(animated: Boolean, playing: Boolean): () -> Float {
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val foreground = rememberIsForeground()
+    val clock = remember { mutableFloatStateOf(0f) }
+    val currentPlaying by rememberUpdatedState(playing)
+    LaunchedEffect(animated, reduceAnimation, foreground) {
+        if (!animated || reduceAnimation || !foreground) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val speed = if (currentPlaying) 1f else 0.28f
+                    clock.floatValue += dt * speed
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+    return { clock.floatValue }
+}
+
+@Composable
+private fun AppleAmbientSurface(
+    bitmap: ImageBitmap,
+    timeSeconds: () -> Float,
+    alpha: () -> Float,
+    seamFraction: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val handled = PlayerPlatform.host.AppleAmbientBackdrop(
+        bitmap = bitmap,
+        timeSeconds = timeSeconds,
+        alpha = alpha,
+        seamFraction = seamFraction,
+        modifier = modifier,
+    )
+    if (handled) return
+    Canvas(modifier = modifier.fillMaxSize().clipToBounds()) {
+        val a = alpha().coerceIn(0f, 1f)
+        if (a <= 0.001f || size.width <= 0f || size.height <= 0f) return@Canvas
+        val t = timeSeconds()
+        val maxDim = size.maxDimension
+        val srcSize = IntSize(bitmap.width, bitmap.height)
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        fun drawOrbitLayer(scale: Float, angleRad: Float, offsetX: Float, offsetY: Float, layerAlpha: Float) {
+            val side = (maxDim * scale).roundToInt().coerceAtLeast(1)
+            val dstOffset = IntOffset(
+                ((size.width - side) * 0.5f + offsetX * size.width).roundToInt(),
+                ((size.height - side) * 0.5f + offsetY * size.height).roundToInt(),
+            )
+            withTransform({
+                rotate(
+                    degrees = (angleRad * 180f / PI.toFloat()),
+                    pivot = Offset(center.x + offsetX * size.width, center.y + offsetY * size.height),
+                )
+            }) {
+                drawImage(
+                    image = bitmap,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = srcSize,
+                    dstOffset = dstOffset,
+                    dstSize = IntSize(side, side),
+                    alpha = (layerAlpha * a).coerceIn(0f, 1f),
+                    filterQuality = FilterQuality.Low,
+                )
+            }
+        }
+        drawOrbitLayer(1.65f, t * 0.11f, 0f, 0f, 1f)
+        drawOrbitLayer(1.18f, -t * 0.15f + 0.9f, 0.08f * cos(t * 0.16f), 0.08f * sin(t * 0.14f), 0.52f)
+        drawOrbitLayer(0.86f, t * 0.24f + 2.1f, 0.24f * cos(t * 0.22f), 0.24f * sin(t * 0.18f + 0.7f), 0.44f)
+        drawOrbitLayer(0.68f, -t * 0.29f + 3.7f, 0.26f * sin(t * 0.19f + 2.4f), 0.26f * cos(t * 0.25f + 1.3f), 0.36f)
     }
 }
 
@@ -418,16 +557,20 @@ fun ArtworkMeshBackdrop(
 
 @Composable
 internal fun ArtworkMeshBackdrop(
-    mesh: ArtworkMesh?, modifier: Modifier, seam: () -> Dp, fallback: Color = FallbackBackdrop,
-    mix: AutoMixAmbientMix?, currentIsOutgoing: Boolean = false,
-    directSelection: Pair<Long, QueueEntryIdentity>? = null, directStill: Boolean = false,
+    mesh: ArtworkMesh?,
+    modifier: Modifier,
+    seam: () -> Dp,
+    fallback: Color = FallbackBackdrop,
+    mix: AutoMixAmbientMix?,
+    currentIsOutgoing: Boolean = false,
+    directSelection: Pair<Long, QueueEntryIdentity>? = null,
+    directStill: Boolean = false,
+    animated: Boolean = false,
+    playing: Boolean = true,
 ) {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val clock = rememberAmbientClock(animated = animated, playing = playing)
 
-    // The mesh on screen, and the one fading in over it. Two states rather than
-    // one animated value because what crossfades here is a pair of bitmaps, not
-    // a pair of colours: the outgoing one has to stay drawable until the fade
-    // has finished with it.
     var shown by remember { mutableStateOf(mesh) }
     var incoming by remember { mutableStateOf<ArtworkMesh?>(null) }
     var fadingToFallback by remember { mutableStateOf(false) }
@@ -445,18 +588,12 @@ internal fun ArtworkMeshBackdrop(
             appliedDirect = directSelection
             return@LaunchedEffect
         }
-        // A change arriving mid-fade. Whatever was fading in has been on screen
-        // for a while and is what the new one should fade *from*; leaving it in
-        // [incoming] would restart the fade from the mesh before it, and a clip
-        // sending frames faster than the fade runs would never settle at all.
         incoming?.let { shown = it }
         incoming = null
         fadingToFallback = false
         val current = shown
         if (next === current) return@LaunchedEffect
 
-        // Nothing to fade *from* on the first read, and nothing to fade at all
-        // when the user has asked for less motion.
         if (current == null || reduceAnimation) {
             shown = next
             return@LaunchedEffect
@@ -470,7 +607,6 @@ internal fun ArtworkMeshBackdrop(
         fadingToFallback = false
     }
 
-    // If a still/frame fade was running, pin the last drawn blend, not its target.
     val drawn = remember { DrawnMesh() }
     val outgoing = remember(mix) {
         if (mix == null) null else drawn.copy().also {
@@ -478,11 +614,59 @@ internal fun ArtworkMeshBackdrop(
                 ?: mesh.takeIf { currentIsOutgoing }
         }
     }
+
+    if (animated) {
+        val density = LocalDensity.current
+        BoxWithConstraints(modifier = modifier.fillMaxSize().background(fallback)) {
+            val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+            val seamFrac: () -> Float = {
+                (with(density) { seam().toPx() } / heightPx).coerceIn(0f, 1f)
+            }
+            if (outgoing != null && mix != null) {
+                outgoing.base?.let {
+                    AppleAmbientSurface(it.flowImage, clock, { outgoing.baseAlpha }, seamFrac, Modifier.fillMaxSize())
+                }
+                outgoing.overlay?.let {
+                    AppleAmbientSurface(it.flowImage, clock, { outgoing.alpha }, seamFrac, Modifier.fillMaxSize())
+                }
+                mix.prepared?.mesh?.let {
+                    AppleAmbientSurface(it.flowImage, clock, { mix.ease() }, seamFrac, Modifier.fillMaxSize())
+                }
+            } else {
+                val baseMesh = if (immediate) mesh else shown
+                val baseAlphaVal = if (!immediate && fadingToFallback) 1f - fade.value else 1f
+                val overlayMesh = incoming.takeUnless { immediate }
+                SideEffect {
+                    drawn.wasDrawn = true
+                    drawn.base = baseMesh
+                    drawn.baseAlpha = baseAlphaVal
+                    drawn.overlay = overlayMesh
+                    drawn.alpha = fade.value
+                }
+                baseMesh?.let {
+                    AppleAmbientSurface(it.flowImage, clock, { baseAlphaVal }, seamFrac, Modifier.fillMaxSize())
+                }
+                overlayMesh?.let {
+                    AppleAmbientSurface(it.flowImage, clock, { fade.value }, seamFrac, Modifier.fillMaxSize())
+                }
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.06f),
+                            Color.Black.copy(alpha = 0.28f),
+                        ),
+                    ),
+                )
+            }
+        }
+        return
+    }
+
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            // A flat opaque floor: the player is a sheet with the app's own pages
-            // behind it, and every pixel here has to be opaque.
             .background(fallback),
     ) {
         val seamY = seam().toPx().coerceIn(0f, size.height)
@@ -492,7 +676,6 @@ internal fun ArtworkMeshBackdrop(
             mix.prepared?.mesh?.let { drawMesh(it, seamY, alpha = mix.ease()) }
         } else {
             drawn.wasDrawn = true
-            // Paint the selected mesh (or the regular fallback) even before the effect settles.
             drawn.base = if (immediate) mesh else shown
             drawn.baseAlpha = if (!immediate && fadingToFallback) 1f - fade.value else 1f
             drawn.overlay = incoming.takeUnless { immediate }
@@ -501,10 +684,6 @@ internal fun ArtworkMeshBackdrop(
             drawn.overlay?.let { drawMesh(it, seamY, alpha = drawn.alpha) }
         }
 
-        // Enough of a scrim to keep white text off a bright sleeve, and no
-        // more. The old backdrop needed a heavier one because it lightened
-        // every colour it drew to a fixed band; these are the sleeve's own,
-        // and a sleeve that ends dark should leave a dark screen.
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -560,19 +739,19 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float) {
     )
 }
 
-/** The shade over the blurred cover, deepening toward the controls at the foot. */
 private val FullArtworkScrim = Brush.verticalGradient(
-    0f to Color.Black.copy(alpha = 0.34f),
-    0.55f to Color.Black.copy(alpha = 0.48f),
-    1f to Color.Black.copy(alpha = 0.64f),
+    0f to Color.Black.copy(alpha = 0.16f),
+    0.55f to Color.Black.copy(alpha = 0.28f),
+    1f to Color.Black.copy(alpha = 0.42f),
 )
 
-/** Drawn only until an artwork has been read — never a colour anyone chose. */
 private val FallbackBackdrop = Color(0xFF121212)
 
-/** A screen cannot recover detail discarded here; small is the performance feature. */
 private const val FULL_BLUR_SOURCE_PX = 128
-private const val FULL_BLUR_PASSES = 3
+private const val FULL_BLUR_PASSES = 4
+private const val FLOW_TEX = 64
+private const val FLOW_BLUR_RADIUS = 5
+private const val FLOW_BLUR_PASSES = 4
 
 /** A handful of recent covers; each entry is only 64 KiB at 128x128 ARGB. */
 internal fun cachedFullArtworkBlur(imageUrl: String?): ImageBitmap? = imageUrl?.let(fullBlurCache::get)
@@ -581,14 +760,16 @@ private val fullBlurCache = object : LinkedHashMap<String, ImageBitmap>(0, 0.75f
     override fun removeEldestEntry(eldest: Map.Entry<String, ImageBitmap>) = size > 8
 }
 
-/** Three small box passes approximate a broad Gaussian blur at thumbnail scale. */
-private fun ImageBitmap.boxBlurred(passes: Int): ImageBitmap {
+private fun ImageBitmap.vibranceBlurred(passes: Int): ImageBitmap {
     val width = width
     val height = height
     if (width < 2 || height < 2) return this
-    var source = argbPixels()
-    var target = IntArray(source.size)
-    val radius = (minOf(width, height) / 12).coerceAtLeast(2)
+    val source = argbPixels()
+    for (i in source.indices) {
+        source[i] = source[i].vibranceLift(1.20f)
+    }
+    val target = IntArray(source.size)
+    val radius = (minOf(width, height) / 10).coerceAtLeast(3)
 
     repeat(passes) {
         boxBlurPass(source, target, width, height, radius, horizontal = true)
@@ -808,7 +989,38 @@ private fun meshOf(source: ImageBitmap, seed: Int): ArtworkMesh? {
         boxBlurPass(texels, scratch, MESH_TEX, MESH_TEX, MESH_BLUR_RADIUS, horizontal = true)
         boxBlurPass(scratch, texels, MESH_TEX, MESH_TEX, MESH_BLUR_RADIUS, horizontal = false)
     }
-    return ArtworkMesh(imageBitmapOf(texels, MESH_TEX, MESH_TEX))
+
+    val rawGrid = IntArray(cells) { cell ->
+        val n = count[cell].coerceAtLeast(1)
+        argb((red[cell] / n).toInt(), (green[cell] / n).toInt(), (blue[cell] / n).toInt())
+    }
+    val blockField = rawGrid.resampled(cols, rows, FLOW_TEX)
+    val srcRow = IntArray(width)
+    val flowTexels = IntArray(FLOW_TEX * FLOW_TEX)
+    var lastReadY = -1
+    for (fy in 0 until FLOW_TEX) {
+        val sy = (((FLOW_TEX - 1 - fy) + 0.5f) / FLOW_TEX * height).toInt().coerceIn(0, height - 1)
+        if (sy != lastReadY) {
+            source.readPixels(srcRow, startX = 0, startY = sy, width = width, height = 1)
+            lastReadY = sy
+        }
+        val rowOut = fy * FLOW_TEX
+        for (fx in 0 until FLOW_TEX) {
+            val sx = ((fx + 0.5f) / FLOW_TEX * width).toInt().coerceIn(0, width - 1)
+            val artPx = srcRow[sx]
+            val blkPx = blockField[rowOut + fx]
+            flowTexels[rowOut + fx] = lerpArgb(artPx, blkPx, 0.30f).vibranceLift(1.24f)
+        }
+    }
+    val flowScratch = IntArray(flowTexels.size)
+    repeat(FLOW_BLUR_PASSES) {
+        boxBlurPass(flowTexels, flowScratch, FLOW_TEX, FLOW_TEX, FLOW_BLUR_RADIUS, horizontal = true)
+        boxBlurPass(flowScratch, flowTexels, FLOW_TEX, FLOW_TEX, FLOW_BLUR_RADIUS, horizontal = false)
+    }
+    return ArtworkMesh(
+        image = imageBitmapOf(texels, MESH_TEX, MESH_TEX),
+        flowImage = imageBitmapOf(flowTexels, FLOW_TEX, FLOW_TEX),
+    )
 }
 
 /**
@@ -910,6 +1122,14 @@ private fun argb(red: Int, green: Int, blue: Int): Int =
  * find an edge. Neither touches the *proportions*, which is the whole point of
  * this backdrop: a sleeve that is mostly black stays mostly black.
  */
+private fun Int.vibranceLift(boost: Float = 1.24f): Int {
+    val hsl = FloatArray(3).also { ColorUtils.colorToHSL(this, it) }
+    val darkFactor = ((hsl[2] - 0.02f) / 0.20f).coerceIn(0f, 1f)
+    val satScale = 1f + (boost - 1f) * darkFactor
+    hsl[1] = (hsl[1] * satScale).coerceAtMost(1f)
+    return ColorUtils.HSLToColor(hsl)
+}
+
 private fun Int.lifted(): Int {
     val hsl = FloatArray(3).also { ColorUtils.colorToHSL(this, it) }
     hsl[1] = (hsl[1] * MESH_VIBRANCE).coerceAtMost(1f)
