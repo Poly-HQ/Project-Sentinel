@@ -280,6 +280,7 @@ private const val QUEUE_FLICK_VELOCITY = 450f
 private val DISMISS_STRIP_HEIGHT = 32.dp
 /** The breathing room above the sleeve, needed twice: once to apply, once to measure past. */
 private val ART_BOX_TOP_PAD = 8.dp
+private val ART_BOX_BOTTOM_PAD = 2.dp
 /**
  * How far below the sleeve's top edge the video/audio pill floats.
  *
@@ -517,7 +518,7 @@ private const val ARTWORK_SCALE_DURATION_MS = 500
  * where it reads as room rather than as a hole. Past this it stops reading as one
  * group of controls, so the rest goes back to the artwork block.
  */
-private val CONTROL_GAP_SPREAD_MAX = 24.dp
+private val CONTROL_GAP_SPREAD_MAX = 10.dp
 /**
  * The spread [NowPlayingScreen] settled on the last time it was laid out.
  *
@@ -3447,7 +3448,7 @@ fun NowPlayingScreen(
                             .weight(1f)
                             .widthIn(max = PLAYER_MAX_WIDTH)
                             .fillMaxWidth()
-                            .padding(top = ART_BOX_TOP_PAD, bottom = 18.dp),
+                            .padding(top = ART_BOX_TOP_PAD, bottom = ART_BOX_BOTTOM_PAD),
                     ) {
                         if (spotifyCanvasPresentation && playerDeckSettledOpen &&
                             maxHeight != spotifyCanvasExpandedTopHeight
@@ -3559,7 +3560,7 @@ fun NowPlayingScreen(
                         // the controls couldn't take, which on all but the tallest
                         // screens is nothing.
                         val groupTop = (maxHeight - fullArt - ART_TITLE_GAP - HEADER_HEIGHT)
-                            .coerceAtLeast(0.dp) / 2
+                            .coerceAtLeast(0.dp) * 0.85f
                         // Functions of the collapse, called at placement and measure
                         // — see [p]. Composition never reads them.
                         fun artSize(): Dp = lerp(fullArt, THUMB_SIZE, p())
@@ -4592,7 +4593,7 @@ fun NowPlayingScreen(
                         // Gone with [queueOpen], as the lyrics are with theirs, rather
                         // than a frame later when the sleeve first moves: listening
                         // for that frame was a recomposition on it.
-                        val queueContentHeight = (queueHostHeight - ART_BOX_TOP_PAD - 18.dp)
+                        val queueContentHeight = (queueHostHeight - ART_BOX_TOP_PAD - ART_BOX_BOTTOM_PAD)
                             .coerceAtLeast(0.dp)
                         val queueDeckInset = (queueContentHeight - maxHeight).coerceAtLeast(0.dp)
                         val queuePanelVisible = !lyricsOpen &&
@@ -4767,14 +4768,13 @@ fun NowPlayingScreen(
                                 (!spotifyCanvasPresentation || spotifyCanvasControlsOpen || mixing),
                         )
                     }
-                    val run = 8.dp + 12.dp + 6.dp + controlSpread + VOLUME_ROW_HEIGHT
                     val lift = SCRUBBER_LABEL_LIFT / 2
-                    Spacer(Modifier.height(run / 2 - lift))
+                    Spacer(Modifier.height((14.dp + controlSpread * 0.45f - lift).coerceAtLeast(4.dp)))
                     transport()
-                    Spacer(Modifier.height(run / 2 + lift))
+                    Spacer(Modifier.height(18.dp + controlSpread * 0.55f + lift))
 
                     playerActions()
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(10.dp))
                     }
                     }
                     }
