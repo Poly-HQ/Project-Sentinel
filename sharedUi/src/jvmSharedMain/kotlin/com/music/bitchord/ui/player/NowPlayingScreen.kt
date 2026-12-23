@@ -34,7 +34,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1670,10 +1669,8 @@ fun NowPlayingScreen(
     // still-art full-bleed preference. Other providers and static artwork keep
     // answering to that preference exactly as before.
     // A music video sits in the card's place at its own 16:9, never full bleed.
-    val heroMode = !videoMode && (
-        spotifyCanvasOnPhone ||
-            (fullBleedArt && playerFillsWindow(windowWidth))
-        )
+    val heroMode = spotifyCanvasOnPhone ||
+        (fullBleedArt && playerFillsWindow(windowWidth))
 
     // Whether there's a still image to blow out — a placeholder tile is a card
     // or it is nothing, and going full-bleed with one would just tint the top
@@ -2601,58 +2598,18 @@ fun NowPlayingScreen(
                             // portrait card is: the cover in the bar is the still.
                             if (videoMode) {
                                 WhileShown({ !docking() || dockT() > 0.08f }) {
-                                    val videoShape = landscapeArtShape()
-                                    val videoColors = cachedArtworkPalette(remoteArt)?.colors.orEmpty()
-                                    val videoGlow = videoColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
-                                        ?: videoColors.firstOrNull()?.takeIf { it != Color.Unspecified }
-                                        ?: Color.White.copy(alpha = 0.28f)
-                                    Box(
+                                    MusicVideoSurface(
+                                        videoId = song.videoId,
+                                        fit = false,
+                                        bottomFade = 0f,
+                                        onRenderedChanged = { videoRendered = it },
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(
-                                                Brush.radialGradient(
-                                                    0f to videoGlow.copy(alpha = 0.34f),
-                                                    0.68f to videoGlow.copy(alpha = 0.14f),
-                                                    1f to Color.Transparent,
-                                                ),
-                                                shape = videoShape,
-                                            )
                                             .graphicsLayer {
-                                                shape = videoShape
+                                                shape = landscapeArtShape()
                                                 clip = true
-                                                shadowElevation = 28f
-                                                ambientShadowColor = videoGlow.copy(alpha = 0.65f)
-                                                spotShadowColor = videoGlow.copy(alpha = 0.55f)
-                                            }
-                                            .background(Color.Black)
-                                            .border(
-                                                width = 1.dp,
-                                                brush = Brush.verticalGradient(
-                                                    0f to Color.White.copy(alpha = 0.26f),
-                                                    0.5f to videoGlow.copy(alpha = 0.18f),
-                                                    1f to Color.White.copy(alpha = 0.06f),
-                                                ),
-                                                shape = videoShape,
-                                            ),
-                                    ) {
-                                        if (!videoRendered) VideoLoadingBackdrop(Modifier.fillMaxSize())
-                                        MusicVideoSurface(
-                                            videoId = song.videoId,
-                                            fit = !squareVideo,
-                                            onRenderedChanged = { videoRendered = it },
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        if (!panelOpen) {
-                                            VideoCornerControls(
-                                                fullscreen = false,
-                                                onToggleFullscreen = enterFullscreen,
-                                                onOpenQuality = { showVideoQuality = true },
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(8.dp),
-                                            )
-                                        }
-                                    }
+                                            },
+                                    )
                                 }
                             }
                             // The stats belong to the player, not to the sleeve, so
@@ -3593,7 +3550,7 @@ fun NowPlayingScreen(
                         // Collapsed, the thumbnail is a music video's own shape at
                         // the header's height, as every list shows one — see
                         // [trackArtSize] — and the credits start past it.
-                        val thumbWidth = if (videoMode && !squareVideo) THUMB_SIZE * (16f / 9f) else THUMB_SIZE
+                        val thumbWidth = THUMB_SIZE
                         fun titleStart(): Dp = lerp(0.dp, thumbWidth + 12.dp, p())
 
                         // How far down the *screen* the sleeve's bottom edge sits, which
@@ -3673,28 +3630,13 @@ fun NowPlayingScreen(
                         fun cardScale(): Float = if (videoMode) 1f else artScale + (1f - artScale) * p()
                         fun cardRect(): Rect = with(density) {
                             val side = artSize().roundToPx().toFloat()
-                            val square = Rect(
+                            Rect(
                                 offset = Offset(
                                     fromStart(artStart().roundToPx().toFloat(), side),
                                     artTop().roundToPx().toFloat(),
                                 ),
                                 size = Size(side, side),
                             )
-                            if (!videoMode || squareVideo) return@with square
-                            // A music video's card is its picture box: the
-                            // player's full width at the video's shape, centred
-                            // on the square's slot — the frame the sleeve flies
-                            // to and from the mini player, and morphs from into
-                            // the 16:9 header thumbnail as the player collapses.
-                            val height = boxWidthPx / videoAspectState.value.coerceIn(1f, 2.4f)
-                            val video = Rect(
-                                offset = Offset(0f, square.center.y - height / 2f),
-                                size = Size(boxWidthPx.toFloat(), height),
-                            )
-                            val thumbW = thumbWidth.roundToPx().toFloat()
-                            val thumbH = THUMB_SIZE.roundToPx().toFloat()
-                            val thumb = Rect(Offset(fromStart(0f, thumbW), 0f), Size(thumbW, thumbH))
-                            lerp(video, thumb, p())
                         }
                         fun sleeveRect(): Rect {
                             val card = cardRect()
@@ -4196,101 +4138,39 @@ fun NowPlayingScreen(
                         // which takes the picture over.
                         if (videoMode) {
                             WhileShown({ !collapsePastHalf && dockT() > 0.08f }) {
-                                val videoAspect by PlayerPlatform.host.musicVideoAspect
-                                    .collectAsStateWithLifecycle()
-                                val aspect = videoAspect.coerceIn(1f, 2.4f)
-                                val videoShape = RoundedCornerShape(12.dp)
-                                val videoColors = cachedArtworkPalette(remoteArt)?.colors.orEmpty()
-                                val videoGlow = videoColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
-                                    ?: videoColors.firstOrNull()?.takeIf { it != Color.Unspecified }
-                                    ?: Color.White.copy(alpha = 0.28f)
                                 Box(
                                     modifier = Modifier
-                                        .layout { measurable, _ ->
-                                            val openWidth = if (squareVideo) artSize().roundToPx().toFloat() else boxWidthPx.toFloat()
-                                            val openHeight = if (squareVideo) openWidth else openWidth / aspect
-                                            val openLeft = if (squareVideo) fromStart(artStart().roundToPx().toFloat(), openWidth) else 0f
-                                            val openTop = if (squareVideo) {
-                                                artTop().roundToPx().toFloat()
-                                            } else {
-                                                (artTop() + artSize() / 2).roundToPx() - openHeight / 2f
-                                            }
-                                            val openRect = Rect(openLeft, openTop, openLeft + openWidth, openTop + openHeight)
-                                            val mini = miniInBox()
-                                            val targetRect = towardsDock(openRect, mini)
-                                            val w = targetRect.width.roundToInt().coerceAtLeast(1)
-                                            val h = targetRect.height.roundToInt().coerceAtLeast(1)
+                                        .layout { measurable, constraints ->
+                                            val rect = towardsDock(sleeveRect(), miniInBox())
+                                            val w = rect.width.roundToInt().coerceAtLeast(1)
+                                            val h = rect.height.roundToInt().coerceAtLeast(1)
                                             val placeable = measurable.measure(Constraints.fixed(w, h))
-                                            layout(w, h) {
-                                                placeable.placeRelative(
-                                                    targetRect.left.roundToInt(),
-                                                    targetRect.top.roundToInt(),
-                                                )
+                                            layout(constraints.maxWidth, 0) {
+                                                placeable.place(rect.left.roundToInt(), rect.top.roundToInt())
                                             }
                                         }
                                         .graphicsLayer {
-                                            alpha = ((1f - p() * 2f).coerceIn(0f, 1f)) * (if (docking()) (dockT() / 0.25f).coerceIn(0f, 1f) else 1f)
-                                            translationX = swipeSettle.value * (1f - p()) * dockT()
+                                            val share = bannerShare()
+                                            val idle = cardScale()
+                                            val t = dockT()
+                                            val open = idle + (1f - idle) * share
+                                            val scale = if (t >= 1f) open else 1f + (open - 1f) * t
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = swipeSettle.value * (1f - p()) * (1f - share) * t
+                                            alpha = ((1f - p() * 2f).coerceIn(0f, 1f)) *
+                                                (if (docking()) (t / 0.25f).coerceIn(0f, 1f) else 1f)
+                                            shape = dockFrame.cornerShape(sleeveCorner())
+                                            clip = true
                                         },
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                scaleX = 1.07f
-                                                scaleY = 1.12f
-                                                alpha = (0.7f * dockT()).coerceIn(0f, 0.7f)
-                                            }
-                                            .background(
-                                                Brush.radialGradient(
-                                                    0f to videoGlow.copy(alpha = 0.45f),
-                                                    0.62f to videoGlow.copy(alpha = 0.16f),
-                                                    1f to Color.Transparent,
-                                                ),
-                                                shape = RoundedCornerShape(22.dp),
-                                            ),
+                                    MusicVideoSurface(
+                                        videoId = song.videoId,
+                                        fit = false,
+                                        bottomFade = HERO_FADE_FRACTION * sleeveShown(),
+                                        onRenderedChanged = { videoRendered = it },
+                                        modifier = Modifier.fillMaxSize(),
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                shape = videoShape
-                                                clip = true
-                                                shadowElevation = 24f * dockT()
-                                                ambientShadowColor = videoGlow.copy(alpha = 0.65f)
-                                                spotShadowColor = videoGlow.copy(alpha = 0.55f)
-                                            }
-                                            .background(Color.Black)
-                                            .border(
-                                                width = 1.dp,
-                                                brush = Brush.verticalGradient(
-                                                    0f to Color.White.copy(alpha = 0.26f),
-                                                    0.5f to videoGlow.copy(alpha = 0.18f),
-                                                    1f to Color.White.copy(alpha = 0.06f),
-                                                ),
-                                                shape = videoShape,
-                                            ),
-                                    ) {
-                                        if (!videoRendered) {
-                                            VideoLoadingBackdrop(Modifier.fillMaxSize())
-                                        }
-                                        MusicVideoSurface(
-                                            videoId = song.videoId,
-                                            fit = !squareVideo,
-                                            onRenderedChanged = { videoRendered = it },
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        if (!docking()) {
-                                            VideoCornerControls(
-                                                fullscreen = false,
-                                                onToggleFullscreen = enterFullscreen,
-                                                onOpenQuality = { showVideoQuality = true },
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(8.dp),
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }

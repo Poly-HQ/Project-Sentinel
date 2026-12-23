@@ -1,11 +1,24 @@
 package com.music.bitchord.ui.player
 
 import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import android.view.TextureView
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.music.bitchord.ui.graphics.smootherStep
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,8 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
@@ -698,8 +709,8 @@ internal fun AndroidMusicVideo(
     fit: Boolean,
     onRenderedChanged: (Boolean) -> Unit,
     modifier: Modifier,
-    /** Which surface wins when two are mounted: the full player's, over the mini player's. */
     priority: Int = 1,
+    bottomFade: Float = 0f,
 ) {
     val foreground = rememberIsForeground()
     var view by remember { mutableStateOf<TextureView?>(null) }
@@ -715,8 +726,6 @@ internal fun AndroidMusicVideo(
     val rendered = view != null && frameOn === view && shown == videoId
     val playing by MusicVideoEngine.playing.collectAsStateWithLifecycle()
 
-    // A video being watched keeps the screen awake, as any video player does —
-    // only while it plays, and only on the surface its frames are reaching.
     val awake = rendered && playing
     LaunchedEffect(view, awake) { view?.keepScreenOn = awake }
 
@@ -733,41 +742,165 @@ internal fun AndroidMusicVideo(
     Box(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { context ->
-                TextureView(context).apply {
+                VideoFadeFrame(context).apply {
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    // Blend rather than punch a hole: the still art stays
-                    // visible underneath for the length of the fade.
-                    isOpaque = false
-                    this.alpha = 0f
-                    view = this
+                    val texture = TextureView(context).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                        )
+                        isOpaque = false
+                        this.alpha = 0f
+                        view = this
+                    }
+                    textureView = texture
+                    texture.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        applyTransform(requestedAspect, requestedFit)
+                        applyBottomFade(requestedFade)
+                    }
+                    addView(texture)
                 }
             },
-            update = { it.alpha = alpha },
-            onRelease = { if (view === it) view = null },
-            // The picture at its own shape: letterboxed into the bounds, or
-            // overflowing them and cropped by the clip above.
-            modifier = Modifier.layout { measurable, constraints ->
-                val width = constraints.maxWidth
-                val height = if (constraints.hasBoundedHeight) {
-                    constraints.maxHeight
-                } else {
-                    (width / aspect).roundToInt()
-                }
-                val boundsAspect = width.toFloat() / height.coerceAtLeast(1)
-                val wider = boundsAspect > aspect
-                val (w, h) = if (wider == fit) {
-                    (height * aspect).roundToInt() to height
-                } else {
-                    width to (width / aspect).roundToInt()
-                }
-                val placeable = measurable.measure(Constraints.fixed(w.coerceAtLeast(1), h.coerceAtLeast(1)))
-                layout(width, height) {
-                    placeable.place((width - w) / 2, (height - h) / 2)
-                }
+            update = { frame ->
+                val texture = frame.textureView ?: return@AndroidView
+                texture.alpha = alpha
+                frame.applyTransform(aspect, fit)
+                frame.applyBottomFade(bottomFade)
             },
+            onRelease = { frame ->
+                if (view === frame.textureView) view = null
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+private class VideoFadeFrame(context: Context) : FrameLayout(context) {
+    var textureView: TextureView? = null
+    private var requestedAspect = Float.NaN
+    private var requestedFit = false
+    private var requestedFade = 0f
+    private var lastAspect = Float.NaN
+    private var lastFit = false
+    private var lastW = -1
+    private var lastH = -1
+    private var lastFade = Float.NaN
+    private var lastFadeW = -1
+    private var lastFadeH = -1
+    private var fadeGradient: LinearGradient? = null
+    private val maskPaint = Paint().apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+
+    var fadeFraction: Float = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (clamped == field) return
+            field = clamped
+            fadeGradient = null
+            invalidate()
+        }
+
+    fun applyTransform(clipAspect: Float, fit: Boolean) {
+        requestedAspect = clipAspect
+        requestedFit = fit
+        val texture = textureView ?: return
+        val w = texture.width
+        val h = texture.height
+        if (w <= 0 || h <= 0 || !clipAspect.isFinite() || clipAspect <= 0f) return
+        if (clipAspect == lastAspect && fit == lastFit && w == lastW && h == lastH) return
+        lastAspect = clipAspect
+        lastFit = fit
+        lastW = w
+        lastH = h
+        val viewAspect = w.toFloat() / h
+        val pivotX = w / 2f
+        val pivotY = h / 2f
+        val matrix = Matrix().apply {
+            if (fit) {
+                if (clipAspect > viewAspect) {
+                    setScale(1f, viewAspect / clipAspect, pivotX, pivotY)
+                } else {
+                    setScale(clipAspect / viewAspect, 1f, pivotX, pivotY)
+                }
+            } else {
+                if (clipAspect > viewAspect) {
+                    setScale(clipAspect / viewAspect, 1f, pivotX, pivotY)
+                } else {
+                    setScale(1f, viewAspect / clipAspect, pivotX, pivotY)
+                }
+            }
+        }
+        texture.setTransform(matrix)
+    }
+
+    fun applyBottomFade(fraction: Float) {
+        requestedFade = fraction
+        val clamped = fraction.coerceIn(0f, 1f)
+        val texture = textureView ?: return
+        val w = texture.width
+        val h = texture.height
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (clamped == lastFade && w == lastFadeW && h == lastFadeH) return
+            lastFade = clamped
+            lastFadeW = w
+            lastFadeH = h
+            if (clamped <= 0.001f || h <= 0) {
+                texture.setRenderEffect(null)
+            } else {
+                val shader = createFadeShader(clamped, h.toFloat())
+                texture.setRenderEffect(
+                    RenderEffect.createBlendModeEffect(
+                        RenderEffect.createOffsetEffect(0f, 0f),
+                        RenderEffect.createShaderEffect(shader),
+                        BlendMode.DST_IN,
+                    ),
+                )
+            }
+            fadeFraction = 0f
+        } else {
+            fadeFraction = clamped
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        lastW = -1
+        lastH = -1
+        lastFadeW = -1
+        lastFadeH = -1
+        fadeGradient = null
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val fade = fadeFraction
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || fade <= 0.001f || height <= 0) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val shader = fadeGradient ?: createFadeShader(fade, height.toFloat()).also { fadeGradient = it }
+        maskPaint.shader = shader
+        val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+        super.dispatchDraw(canvas)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), maskPaint)
+        canvas.restoreToCount(layer)
+    }
+
+    private fun createFadeShader(fade: Float, h: Float): LinearGradient {
+        val stops = 16
+        return LinearGradient(
+            0f,
+            h * (1f - fade),
+            0f,
+            h,
+            IntArray(stops + 1) { i ->
+                android.graphics.Color.argb(1f - smootherStep(i / stops.toFloat()), 0f, 0f, 0f)
+            },
+            FloatArray(stops + 1) { i -> i / stops.toFloat() },
+            Shader.TileMode.CLAMP,
         )
     }
 }
