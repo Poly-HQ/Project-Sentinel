@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
@@ -1871,21 +1872,22 @@ private fun PopTransitionIcon(
     }
     AnimatedContent(
         targetState = icon to iconSize,
+        modifier = modifier,
         transitionSpec = {
-            (fadeIn(tween(durationMillis = 220, delayMillis = 60, easing = FastOutSlowInEasing)) +
+            ((fadeIn(tween(durationMillis = 200, delayMillis = 60, easing = FastOutSlowInEasing)) +
                 scaleIn(
-                    initialScale = 0.5f,
+                    initialScale = 0.55f,
                     animationSpec = spring(
-                        dampingRatio = 0.72f,
+                        dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMedium,
                     ),
                 )) togetherWith (
-                fadeOut(tween(durationMillis = 130, easing = FastOutSlowInEasing)) +
+                fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) +
                     scaleOut(
-                        targetScale = 0.5f,
-                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                        targetScale = 0.55f,
+                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
                     )
-                )
+                )) using SizeTransform(clip = false)
         },
         contentAlignment = Alignment.Center,
         label = "outputGlyphPop",
@@ -1894,7 +1896,7 @@ private fun PopTransitionIcon(
             imageVector = currentIcon,
             contentDescription = null,
             tint = tint,
-            modifier = modifier.size(currentSize),
+            modifier = Modifier.size(currentSize),
         )
     }
 }
