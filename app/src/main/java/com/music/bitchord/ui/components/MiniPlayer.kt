@@ -45,8 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import com.music.bitchord.ui.player.cachedArtworkPalette
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -375,6 +378,8 @@ fun MiniPlayer(
         reduceMotion = reduceAnimation,
     )
     val shape = RoundedCornerShape(18.dp)
+    val density = LocalDensity.current
+    val cardGapPx = with(density) { MINI_CARD_GAP.toPx() }
     val scope = rememberCoroutineScope()
     val swipeOffsetX = remember { Animatable(0f) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
@@ -387,9 +392,24 @@ fun MiniPlayer(
         }
     }
 
+    val slideDistance = if (barWidthPx > 0f) barWidthPx + cardGapPx else 1f
+    val cardSurfaceModifier: Modifier = Modifier
+        .clip(shape)
+        .then(
+            if (reduceDynamicBlur) {
+                Modifier.background(MaterialTheme.colorScheme.surface)
+            } else {
+                Modifier.optimizedHazeEffect(
+                    state = hazeState,
+                    style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                )
+            },
+        )
+        .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
+
     Box(
         modifier = modifier
-            .padding(horizontal = BAR_GUTTER)
+            .padding(horizontal = MINI_PLAYER_GUTTER)
             .onSizeChanged { barWidthPx = it.width.toFloat() }
             .miniPlayerGestures(
                 pull = pull,
@@ -418,7 +438,6 @@ fun MiniPlayer(
                 onHorizontalDragEnd = { dragged, threshold ->
                     val crossedLeft = dragged <= -threshold
                     val crossedRight = dragged >= threshold
-                    val width = barWidthPx.takeIf { it > 0f } ?: 1f
                     when {
                         controlsLocked -> {
                             swipeJob?.cancel()
@@ -432,7 +451,7 @@ fun MiniPlayer(
                             haptics.play(Haptic.SkipNext)
                             swipeJob?.cancel()
                             swipeJob = scope.launch {
-                                swipeOffsetX.animateTo(-width, tween(210, easing = FastOutSlowInEasing))
+                                swipeOffsetX.animateTo(-slideDistance, tween(220, easing = FastOutSlowInEasing))
                                 onNext()
                                 swipeOffsetX.snapTo(0f)
                             }
@@ -442,7 +461,7 @@ fun MiniPlayer(
                             haptics.play(Haptic.SkipPrevious)
                             swipeJob?.cancel()
                             swipeJob = scope.launch {
-                                swipeOffsetX.animateTo(width, tween(210, easing = FastOutSlowInEasing))
+                                swipeOffsetX.animateTo(slideDistance, tween(220, easing = FastOutSlowInEasing))
                                 onPrevious()
                                 swipeOffsetX.snapTo(0f)
                             }
@@ -459,48 +478,48 @@ fun MiniPlayer(
                         }
                     }
                 },
-            )
-            .clip(shape)
-            .then(
-                if (reduceDynamicBlur) {
-                    Modifier.background(MaterialTheme.colorScheme.surface)
-                } else {
-                    Modifier.optimizedHazeEffect(
-                        state = hazeState,
-                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
-                    )
-                },
-            )
-            .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
-            .clickable(onClick = onExpand),
+            ),
     ) {
         val offset = swipeOffsetX.value
         if (offset < -1f && nextSong != null && barWidthPx > 0f) {
-            MiniPlayerPreviewRow(
-                song = nextSong,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationX = barWidthPx + offset },
-            )
+                    .graphicsLayer { translationX = slideDistance + offset }
+                    .then(cardSurfaceModifier),
+            ) {
+                MiniThumbnailAura(song = nextSong, modifier = Modifier.matchParentSize())
+                MiniPlayerPreviewRow(song = nextSong, modifier = Modifier.fillMaxWidth())
+            }
         }
         if (offset > 1f && previousSong != null && barWidthPx > 0f) {
-            MiniPlayerPreviewRow(
-                song = previousSong,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationX = -barWidthPx + offset },
-            )
+                    .graphicsLayer { translationX = -slideDistance + offset }
+                    .then(cardSurfaceModifier),
+            ) {
+                MiniThumbnailAura(song = previousSong, modifier = Modifier.matchParentSize())
+                MiniPlayerPreviewRow(song = previousSong, modifier = Modifier.fillMaxWidth())
+            }
         }
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offset }
-                .padding(
-                    horizontal = ROW_PADDING_HORIZONTAL,
-                    vertical = ROW_PADDING_VERTICAL,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
+                .then(cardSurfaceModifier)
+                .clickable(onClick = onExpand),
         ) {
+            MiniThumbnailAura(song = song, modifier = Modifier.matchParentSize())
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = ROW_PADDING_HORIZONTAL,
+                        vertical = ROW_PADDING_VERTICAL,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
             val artWidth by animateDpAsState(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
@@ -586,8 +605,37 @@ fun MiniPlayer(
                 )
             }
         }
+        }
     }
 }
+
+@Composable
+internal fun MiniThumbnailAura(song: Song, modifier: Modifier = Modifier) {
+    val model = rememberRemoteArtworkUrl(song)
+    val paletteColors = cachedArtworkPalette(model)?.colors.orEmpty()
+    val primary = paletteColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
+        ?: paletteColors.firstOrNull()?.takeIf { it != Color.Unspecified }
+        ?: MaterialTheme.colorScheme.primary
+    val secondary = paletteColors.getOrNull(2)?.takeIf { it != Color.Unspecified }
+        ?: primary
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val center = androidx.compose.ui.geometry.Offset(x = size.height * 0.62f, y = size.height * 0.5f)
+        val radius = size.height * 2.2f
+        drawRect(
+            brush = Brush.radialGradient(
+                0f to primary.copy(alpha = 0.42f),
+                0.35f to secondary.copy(alpha = 0.24f),
+                0.72f to primary.copy(alpha = 0.06f),
+                1f to Color.Transparent,
+                center = center,
+                radius = radius,
+            ),
+        )
+    }
+}
+
+private val MINI_PLAYER_GUTTER = 8.dp
+private val MINI_CARD_GAP = 10.dp
 
 @Composable
 private fun MiniPlayerPreviewRow(song: Song, modifier: Modifier = Modifier) {

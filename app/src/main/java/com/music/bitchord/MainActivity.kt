@@ -4549,6 +4549,8 @@ private fun BitChordApp(
                             modifier = Modifier.fillMaxWidth(),
                             onActiveTabTap = onActiveTabTap,
                             autoMixArtwork = miniArtwork,
+                            previousSong = player.queue.getOrNull(player.queueIndex - 1),
+                            nextSong = player.queue.getOrNull(player.queueIndex + 1),
                         )
                     } else Column(
                         modifier = Modifier

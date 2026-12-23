@@ -152,7 +152,7 @@ val NUMBERED_ROW_DIVIDER_INSET = PAGE_GUTTER + TRACK_NUMBER_WIDTH + PAGE_GUTTER
  * Set clear of the widest phone (448dp less the two [PAGE_GUTTER]s is 428dp), so
  * on a phone it does nothing and the bars still line up with the page's content.
  */
-val FLOATING_BAR_MAX_WIDTH = 440.dp
+val FLOATING_BAR_MAX_WIDTH = 560.dp
 
 /**
  * Width of a card in the compact carousels — home shelves, library shelves and

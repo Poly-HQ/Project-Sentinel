@@ -42,7 +42,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -116,6 +119,8 @@ fun GlassNavBar(
     /** Called when the user taps the currently active tab (scroll-to-top). */
     onActiveTabTap: () -> Unit = {},
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)? = null,
+    previousSong: Song? = null,
+    nextSong: Song? = null,
 ) {
     // Held for the same reason [tabs] is. The glass factory below closes over
     // this shape, and a fresh RoundedCornerShape each pass means a fresh factory
@@ -171,6 +176,8 @@ fun GlassNavBar(
                     pull = pull,
                     modifier = accessoryModifier.then(glassSurface()),
                     autoMixArtwork = autoMixArtwork,
+                    previousSong = previousSong,
+                    nextSong = nextSong,
                 )
             }
         },
@@ -193,6 +200,8 @@ fun GlassNavBar(
                     pull = pull,
                     modifier = accessoryModifier.fillMaxWidth().then(glassSurface()),
                     autoMixArtwork = autoMixArtwork,
+                    previousSong = previousSong,
+                    nextSong = nextSong,
                 )
             }
         },
@@ -313,10 +322,20 @@ private fun GlassNowPlaying(
     pull: MiniPlayerPull?,
     modifier: Modifier = Modifier,
     autoMixArtwork: (@Composable (String?, Modifier) -> Unit)?,
+    previousSong: Song? = null,
+    nextSong: Song? = null,
 ) {
     val haptics = rememberHaptics()
     val pressSource = remember { MutableInteractionSource() }
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val swipeOffsetX = remember { androidx.compose.animation.core.Animatable(0f) }
+    var cardWidthPx by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 10.dp.toPx() }
+    val slideDistance = if (cardWidthPx > 0f) cardWidthPx + gapPx else 1f
+    androidx.compose.runtime.LaunchedEffect(song.videoId) {
+        if (swipeOffsetX.value != 0f) swipeOffsetX.snapTo(0f)
+    }
     val nextMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
     val playPauseMotion = rememberPlayerPlayPauseMotion(
         isPlaying = isPlaying,
@@ -356,7 +375,7 @@ private fun GlassNowPlaying(
         // in, and a pull started in the strip above or below it went nowhere —
         // on a bar only 48dp tall to begin with.
         modifier = Modifier
-            // Outside the press scale, which it lifts along with everything else.
+            .onSizeChanged { cardWidthPx = it.width.toFloat() }
             .miniPlayerGestures(
                 pull = pull,
                 onNext = {
@@ -369,10 +388,53 @@ private fun GlassNowPlaying(
                 },
                 locked = controlsLocked,
                 onBlocked = onBlockedControl,
+                onHorizontalDrag = { dragged ->
+                    if (controlsLocked || reduceAnimation) return@miniPlayerGestures
+                    val target = when {
+                        dragged < 0f && nextSong == null -> dragged * 0.2f
+                        dragged > 0f && previousSong == null -> dragged * 0.2f
+                        else -> dragged
+                    }
+                    scope.launch { swipeOffsetX.snapTo(target) }
+                },
+                onHorizontalDragEnd = { dragged, threshold ->
+                    val crossedLeft = dragged <= -threshold
+                    val crossedRight = dragged >= threshold
+                    when {
+                        crossedLeft && nextSong != null && !reduceAnimation && !controlsLocked -> {
+                            haptics.play(Haptic.SkipNext)
+                            scope.launch {
+                                swipeOffsetX.animateTo(-slideDistance, androidx.compose.animation.core.tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                onNext()
+                                swipeOffsetX.snapTo(0f)
+                            }
+                            true
+                        }
+                        crossedRight && previousSong != null && !reduceAnimation && !controlsLocked -> {
+                            haptics.play(Haptic.SkipPrevious)
+                            scope.launch {
+                                swipeOffsetX.animateTo(slideDistance, androidx.compose.animation.core.tween(210, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                                onPrevious()
+                                swipeOffsetX.snapTo(0f)
+                            }
+                            true
+                        }
+                        else -> {
+                            if (!reduceAnimation && swipeOffsetX.value != 0f) {
+                                scope.launch {
+                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                            if (controlsLocked && (crossedLeft || crossedRight)) onBlockedControl()
+                            false
+                        }
+                    }
+                },
             )
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
+                translationX = swipeOffsetX.value
             }
             .then(modifier)
             .clickable(
@@ -381,6 +443,7 @@ private fun GlassNowPlaying(
                 onClick = onExpand,
             ),
     ) {
+        MiniThumbnailAura(song = song, modifier = Modifier.matchParentSize())
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
