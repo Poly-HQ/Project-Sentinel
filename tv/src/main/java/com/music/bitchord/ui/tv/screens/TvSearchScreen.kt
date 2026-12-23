@@ -326,7 +326,7 @@ private fun LazyListScope.groupedResults(
     onSongMenu: (Song) -> Unit,
 ) {
     val songs = results.mapNotNull { it.song() }
-    val browse = results.filterIsInstance<SearchResult.Browse>().map { it.item }
+    val browse = results.mapNotNull { (it as? SearchResult.Browse)?.item ?: (it as? SearchResult.TopBrowse)?.item }
 
     item(key = "top") {
         TvShelf(title = "Top Results", items = results.take(10), key = { it.resultKey() }) { result ->
@@ -373,7 +373,7 @@ private fun LazyListScope.filteredResults(
         songGrid(songs, onPlaySong, onSongMenu, keyPrefix = "fsong")
         return
     }
-    val browse = results.filterIsInstance<SearchResult.Browse>().map { it.item }
+    val browse = results.mapNotNull { (it as? SearchResult.Browse)?.item ?: (it as? SearchResult.TopBrowse)?.item }
     items(browse.chunked(GridColumns), key = { row -> "frow:${row.first().browseId}" }) { row ->
         TvGridRow(count = row.size) { index, cell ->
             val item = row[index]
@@ -432,8 +432,8 @@ private fun ResultLockup(
             onClick = { onPlaySong(song) },
             onLongClick = { onSongMenu(song) },
         )
-    } else if (result is SearchResult.Browse) {
-        val item = result.item
+    } else if (result is SearchResult.Browse || result is SearchResult.TopBrowse) {
+        val item = (result as? SearchResult.Browse)?.item ?: (result as SearchResult.TopBrowse).item
         TvLockup(
             title = item.title,
             subtitle = if (item.type == BrowseType.ARTIST) null else item.subtitle,
@@ -447,22 +447,24 @@ private fun ResultLockup(
 
 private fun SearchResult.song(): Song? = when (this) {
     is SearchResult.TopTrack -> song
+    is SearchResult.TopBrowse -> null
     is SearchResult.Track -> song
     is SearchResult.Browse -> null
 }
 
 private fun SearchResult.resultKey(): String = when (this) {
     is SearchResult.TopTrack -> "t:${song.videoId}"
+    is SearchResult.TopBrowse -> "b:${item.browseId}"
     is SearchResult.Track -> "t:${song.videoId}"
     is SearchResult.Browse -> "b:${item.browseId}"
 }
 
-/** Drops repeats: the same video id, the same title-and-artist, or the same browse id. */
 private fun List<SearchResult>.deduplicated(): List<SearchResult> {
     val ids = HashSet<String>()
     val names = HashSet<String>()
     return filter { result ->
         when (result) {
+            is SearchResult.TopBrowse -> result.item.browseId.isBlank() || ids.add("b:" + result.item.browseId)
             is SearchResult.Browse -> result.item.browseId.isBlank() || ids.add("b:" + result.item.browseId)
             else -> {
                 val song = result.song() ?: return@filter true

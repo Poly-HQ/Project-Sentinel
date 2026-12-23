@@ -2692,29 +2692,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 val shouldBoostLyrics = (request.filter == SearchFilter.ALL || request.filter == SearchFilter.SONGS) &&
                     SearchLinkResolver.looksLikeLyricsPhrase(trimmedQuery)
-                val (result, lyricBoost) = if (shouldBoostLyrics) {
-                    coroutineScope {
-                        val ytDeferred = async {
-                            YtMusicRepository.searchPage(trimmedQuery, request.filter, anonymous = false)
-                        }
-                        val lyricDeferred = async {
+                val searchIntent = if (request.filter == SearchFilter.ALL) parseSearchIntent(trimmedQuery) else null
+                val (result, lyricBoost, hintArtists) = coroutineScope {
+                    val ytDeferred = async {
+                        YtMusicRepository.searchPage(trimmedQuery, request.filter, anonymous = false)
+                    }
+                    val lyricDeferred = if (shouldBoostLyrics) {
+                        async {
                             withTimeoutOrNull(2_400L) {
                                 SearchLinkResolver.searchByLyrics(trimmedQuery, limit = 3)
                             }.orEmpty()
                         }
-                        ytDeferred.await() to lyricDeferred.await()
+                    } else {
+                        null
                     }
-                } else {
-                    YtMusicRepository.searchPage(trimmedQuery, request.filter, anonymous = false) to emptyList()
+                    val hintArtistDeferred = if (searchIntent?.artistHint != null) {
+                        async {
+                            withTimeoutOrNull(2_200L) {
+                                YtMusicRepository.searchPage(searchIntent.artistHint, SearchFilter.ARTISTS, anonymous = false)
+                                    .getOrNull()?.rows
+                                    ?.mapNotNull { row ->
+                                        when (row) {
+                                            is SearchResult.TopBrowse -> row.item.takeIf { it.type == BrowseType.ARTIST }
+                                            is SearchResult.Browse -> row.item.takeIf { it.type == BrowseType.ARTIST }
+                                            else -> null
+                                        }
+                                    }
+                                    ?.take(2)
+                                    ?.map { SearchResult.Browse(it) }
+                            }.orEmpty()
+                        }
+                    } else {
+                        null
+                    }
+                    Triple(
+                        ytDeferred.await(),
+                        lyricDeferred?.await().orEmpty(),
+                        hintArtistDeferred?.await().orEmpty(),
+                    )
                 }
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 _results.value = result.fold(
                     onSuccess = { page ->
-                        val mergedRows = if (lyricBoost.isNotEmpty()) {
-                            (lyricBoost + page.rows).distinctBy(::searchResultKey)
-                        } else {
-                            page.rows
-                        }
+                        val mergedRows = rankSearchResults(
+                            query = trimmedQuery,
+                            intent = searchIntent,
+                            rows = (lyricBoost + hintArtists + page.rows).distinctBy(::searchResultKey),
+                        )
                         published(
                             YtMusicRepository.SearchPage(mergedRows, page.continuation),
                             key,
@@ -2862,8 +2886,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return UiState.Success(rows)
     }
 
+    private data class SearchIntent(val titlePart: String, val artistHint: String?)
+
+    private fun parseSearchIntent(raw: String): SearchIntent {
+        val match = Regex("""^(.+?)\s*\(([^()]{2,40})\)\s*$""").find(raw.trim())
+        return if (match != null) {
+            val hint = match.groupValues[2].trim().lowercase()
+            val noise = setOf("official", "audio", "video", "lyrics", "lyric", "visualizer", "remix", "remastered", "clean", "explicit", "live", "slowed", "reverb")
+            val validHint = hint.takeIf { h -> noise.none { h.contains(it) } }
+            SearchIntent(match.groupValues[1].trim(), validHint)
+        } else {
+            SearchIntent(raw.trim(), null)
+        }
+    }
+
+    private fun rankSearchResults(query: String, intent: SearchIntent?, rows: List<SearchResult>): List<SearchResult> {
+        if (intent == null || rows.isEmpty()) return rows
+        val normQuery = query.trim().lowercase()
+        val normHint = intent.artistHint?.lowercase()
+        val normTitle = intent.titlePart.lowercase()
+        val matchingArtists = rows.filter { row ->
+            val item = (row as? SearchResult.TopBrowse)?.item ?: (row as? SearchResult.Browse)?.item ?: return@filter false
+            if (item.type != BrowseType.ARTIST) return@filter false
+            val name = item.title.lowercase()
+            (normHint != null && (name == normHint || name.contains(normHint) || normHint.contains(name))) ||
+                name == normQuery || name.contains(normQuery) || normQuery.contains(name)
+        }
+        val otherArtists = rows.filter { row ->
+            val item = (row as? SearchResult.TopBrowse)?.item ?: (row as? SearchResult.Browse)?.item ?: return@filter false
+            item.type == BrowseType.ARTIST && row !in matchingArtists
+        }
+        val tracks = rows.filter { it is SearchResult.TopTrack || it is SearchResult.Track }.sortedByDescending { row ->
+            val song = (row as? SearchResult.TopTrack)?.song ?: (row as SearchResult.Track).song
+            val title = song.title.lowercase()
+            val artist = song.artist.lowercase()
+            var score = 0
+            if (normHint != null && artist.contains(normHint)) score += 6
+            if (normHint != null && title.contains(normHint)) score += 3
+            if (title == normTitle) score += 5
+            else if (title.contains(normTitle)) score += 2
+            if (artist.contains(normQuery)) score += 4
+            score
+        }
+        val rest = rows.filter { row ->
+            val isArtist = ((row as? SearchResult.TopBrowse)?.item ?: (row as? SearchResult.Browse)?.item)?.type == BrowseType.ARTIST
+            !isArtist && row !is SearchResult.TopTrack && row !is SearchResult.Track
+        }
+        return if (matchingArtists.isNotEmpty()) {
+            (matchingArtists + tracks + otherArtists + rest).distinctBy(::searchResultKey)
+        } else {
+            rows
+        }
+    }
+
     private fun searchResultKey(row: SearchResult): String = when (row) {
         is SearchResult.TopTrack -> "v:${row.song.videoId}"
+        is SearchResult.TopBrowse -> "b:${row.item.browseId}"
         is SearchResult.Track -> "v:${row.song.videoId}"
         is SearchResult.Browse -> "b:${row.item.browseId}"
     }
@@ -2929,6 +3007,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val song = rows.firstNotNullOfOrNull {
             when (it) {
                 is SearchResult.TopTrack -> it.song
+                is SearchResult.TopBrowse -> null
                 is SearchResult.Track -> it.song
                 is SearchResult.Browse -> null
             }

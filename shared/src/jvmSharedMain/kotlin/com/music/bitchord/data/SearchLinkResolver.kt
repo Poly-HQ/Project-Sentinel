@@ -168,6 +168,7 @@ object SearchLinkResolver {
             ytRows.forEach { row ->
                 val key = when (row) {
                     is SearchResult.TopTrack -> "v:${row.song.videoId}"
+                    is SearchResult.TopBrowse -> "b:${row.item.browseId}"
                     is SearchResult.Track -> "v:${row.song.videoId}"
                     is SearchResult.Browse -> "b:${row.item.browseId}"
                 }
@@ -362,6 +363,7 @@ object SearchLinkResolver {
                 (albumSearch.await().take(3) + trackSearch.await()).filter { row ->
                     val key = when (row) {
                         is SearchResult.TopTrack -> "v:${row.song.videoId}"
+                        is SearchResult.TopBrowse -> "b:${row.item.browseId}"
                         is SearchResult.Track -> "v:${row.song.videoId}"
                         is SearchResult.Browse -> "b:${row.item.browseId}"
                     }

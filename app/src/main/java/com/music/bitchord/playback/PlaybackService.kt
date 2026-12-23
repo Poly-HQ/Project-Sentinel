@@ -11433,8 +11433,12 @@ class PlaybackService : MediaLibraryService() {
         } catch (_: Exception) {
             emptyList()
         }
-        return results.filter { it.song != null || it is SearchResult.Browse }
-            .distinctBy { it.song?.videoId ?: (it as SearchResult.Browse).item.browseId }
+        return results.filter { it.song != null || it is SearchResult.Browse || it is SearchResult.TopBrowse }
+            .distinctBy {
+                it.song?.videoId
+                    ?: (it as? SearchResult.Browse)?.item?.browseId
+                    ?: (it as SearchResult.TopBrowse).item.browseId
+            }
     }
 
     private val SearchResult.song: Song?
@@ -11465,18 +11469,24 @@ class PlaybackService : MediaLibraryService() {
      * artist into the top hit's section put look-alike artists above the songs.
      */
     private suspend fun searchItems(query: String, ranked: List<SearchResult>): List<MediaItem> {
-        val top = (ranked.firstOrNull() as? SearchResult.Browse)?.takeIf { it.song == null }
-        val topTitle = when (top?.item?.type) {
+        val topBrowseItem = (ranked.firstOrNull() as? SearchResult.TopBrowse)?.item
+            ?: (ranked.firstOrNull() as? SearchResult.Browse)?.takeIf { it.song == null }?.item
+        val topTitle = when (topBrowseItem?.type) {
             BrowseType.ARTIST -> R.string.top_artist
             BrowseType.ALBUM -> R.string.top_album
             else -> null
         }
-        val lead = if (topTitle != null) listOf(topTitle to listOf<SearchResult>(top!!)) else emptyList()
+        val lead = if (topTitle != null && topBrowseItem != null) {
+            listOf(topTitle to listOf(ranked.first()))
+        } else {
+            emptyList()
+        }
         val rest = (if (topTitle != null) ranked.drop(1) else ranked).groupBy(::searchSectionOf).toList()
             .sortedBy { (section, _) -> if (section == R.string.songs) 0 else 1 }
         return (lead + rest).flatMap { (section, results) ->
             results.map { r ->
-                val item = r.song?.toMediaItem() ?: browseItemToGridItem((r as SearchResult.Browse).item)
+                val browse = (r as? SearchResult.Browse)?.item ?: (r as? SearchResult.TopBrowse)?.item
+                val item = r.song?.toMediaItem() ?: browseItemToGridItem(browse!!)
                 section?.let { item.inGroup(getString(it)) } ?: item
             }
         }
@@ -11488,7 +11498,7 @@ class PlaybackService : MediaLibraryService() {
     private fun searchSectionOf(result: SearchResult): Int? = when {
         result.song?.isPodcast == true -> R.string.episodes
         result.song != null -> R.string.songs
-        else -> when ((result as SearchResult.Browse).item.type) {
+        else -> when ((result as? SearchResult.Browse)?.item?.type ?: (result as SearchResult.TopBrowse).item.type) {
             BrowseType.ARTIST -> R.string.artists
             BrowseType.ALBUM -> R.string.albums
             BrowseType.PLAYLIST -> R.string.playlists

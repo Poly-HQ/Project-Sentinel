@@ -328,13 +328,22 @@ fun SearchScreen(
                     val tracks = results.data
                         .mapNotNull { row -> when (row) {
                             is SearchResult.TopTrack -> row.song
+                            is SearchResult.TopBrowse -> null
                             is SearchResult.Track -> row.song
                             is SearchResult.Browse -> null
-                            else -> null
                         } }
                     val isCurrentRow = playingRowMatcher(tracks, currentSong)
+                    val topBrowseResult = results.data.filterIsInstance<SearchResult.TopBrowse>().firstOrNull()
                     val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
-                    if (filter == SearchFilter.ALL && topResult != null) {
+                    if (filter == SearchFilter.ALL && topBrowseResult != null) {
+                        item(key = "search:top-browse:${topBrowseResult.item.browseId}") {
+                            TopBrowseResultCard(
+                                item = topBrowseResult.item,
+                                onClick = { onBrowseClick(topBrowseResult.item) },
+                                onLongPress = onBrowseLongPress?.let { { it(topBrowseResult.item) } },
+                            )
+                        }
+                    } else if (filter == SearchFilter.ALL && topResult != null) {
                         item(key = "search:top-result:${topResult.song.videoId}") {
                             SwipeToQueueBox(
                                 onSwipeToQueue = { onSongSwipe(topResult.song) },
@@ -349,7 +358,7 @@ fun SearchScreen(
                             }
                         }
                     }
-                    searchSections(results.data, filter).forEach { section ->
+                    searchSections(results.data, filter, query).forEach { section ->
                         section.title?.let { title ->
                             item(key = "search-section:$title") {
                                 Text(
@@ -370,6 +379,7 @@ fun SearchScreen(
                             key = { index, row ->
                                 when (row) {
                                     is SearchResult.TopTrack -> "top_${row.song.videoId}_$index"
+                                    is SearchResult.TopBrowse -> "topb_${row.item.browseId}_$index"
                                     is SearchResult.Track -> "track_${row.song.videoId}_$index"
                                     is SearchResult.Browse -> "browse_${row.item.browseId}_$index"
                                 }
@@ -377,6 +387,7 @@ fun SearchScreen(
                         ) { index, row ->
                             when (row) {
                                 is SearchResult.TopTrack -> Unit
+                                is SearchResult.TopBrowse -> Unit
                                 is SearchResult.Track -> SongRow(
                                     song = row.song,
                                     onClick = {
@@ -420,15 +431,38 @@ fun SearchScreen(
 private data class SearchSection(val title: String?, val rows: List<SearchResult>)
 
 /** The unfiltered page is useful only when its mixed result types are readable at a glance. */
-private fun searchSections(rows: List<SearchResult>, filter: SearchFilter): List<SearchSection> {
+private fun searchSections(rows: List<SearchResult>, filter: SearchFilter, query: String): List<SearchSection> {
     if (filter != SearchFilter.ALL) return listOf(SearchSection(null, rows))
-    return listOf(
-        SearchSection("Songs", rows.filterIsInstance<SearchResult.Track>()),
-        SearchSection("Artists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
-        SearchSection("Albums", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
-        SearchSection("Playlists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }),
-        SearchSection("More", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }),
-    ).filter { it.rows.isNotEmpty() }
+    val songs = rows.filterIsInstance<SearchResult.Track>()
+    val artists = rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }
+    val albums = rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }
+    val playlists = rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.PLAYLIST }
+    val more = rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.OTHER }
+    val normQuery = query.trim().lowercase()
+    val parenHint = Regex("""\(([^()]{2,40})\)\s*$""").find(normQuery)?.groupValues?.getOrNull(1)?.trim()
+    val artistMatchesQuery = artists.any { row ->
+        val name = row.item.title.lowercase()
+        (parenHint != null && (name == parenHint || name.contains(parenHint) || parenHint.contains(name))) ||
+            (normQuery.isNotBlank() && (name == normQuery || name.contains(normQuery) || normQuery.contains(name)))
+    }
+    val ordered = if (artistMatchesQuery) {
+        listOf(
+            SearchSection("Artists", artists),
+            SearchSection("Songs", songs),
+            SearchSection("Albums", albums),
+            SearchSection("Playlists", playlists),
+            SearchSection("More", more),
+        )
+    } else {
+        listOf(
+            SearchSection("Songs", songs),
+            SearchSection("Artists", artists),
+            SearchSection("Albums", albums),
+            SearchSection("Playlists", playlists),
+            SearchSection("More", more),
+        )
+    }
+    return ordered.filter { it.rows.isNotEmpty() }
 }
 
 /**
@@ -504,6 +538,76 @@ private fun LazyListScope.librarySearchResults(
                         modifier = Modifier.padding(start = ROW_DIVIDER_INSET),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TopBrowseResultCard(
+    item: BrowseItem,
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberHaptics()
+    val isArtist = item.type == BrowseType.ARTIST
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 18.dp, bottom = 8.dp)
+            .longPressMenuClickable(
+                onClick = {
+                    haptics.play(Haptic.Tap)
+                    onClick()
+                },
+                onLongClick = onLongPress,
+            )
+            .contextClick(onLongPress),
+    ) {
+        Text(
+            text = "Top result",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = item.thumbnailUrl?.artworkAt(ROW_ART_PX),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(if (isArtist) CircleShape else RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isArtist && item.isVerified) {
+                        VerifiedAuthorBadge(size = 16.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                item.subtitle.takeIf { it.isNotBlank() }?.let { sub ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -720,6 +824,7 @@ private fun LazyListScope.searchTypeaheadDropdown(
     items(typeaheadResults, key = { result ->
         when (result) {
             is SearchResult.Track -> "ta:track:${result.song.videoId}"
+            is SearchResult.TopBrowse -> "ta:topb:${result.item.browseId}"
             is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
             is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
         }
@@ -732,6 +837,10 @@ private fun LazyListScope.searchTypeaheadDropdown(
                 onSwipeToQueue = { onSongSwipe(result.song) },
                 isCurrent = isCurrentRow(result.song),
                 isPlaying = isPlaying && isCurrentRow(result.song),
+            )
+            is SearchResult.TopBrowse -> BrowseRow(
+                item = result.item,
+                onClick = { onBrowseClick(result.item) },
             )
             is SearchResult.Browse -> BrowseRow(
                 item = result.item,

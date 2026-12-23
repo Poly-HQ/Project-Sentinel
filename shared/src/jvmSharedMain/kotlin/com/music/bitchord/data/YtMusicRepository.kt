@@ -381,6 +381,7 @@ object YtMusicRepository {
             InnertubeParser.parseSearchPage(
                 Innertube.search(query, filter.params, anonymous),
                 includeVideos = filter == SearchFilter.VIDEOS,
+                allowMixedVideos = filter == SearchFilter.ALL,
             ).let { page ->
                 SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
             }
@@ -391,6 +392,7 @@ object YtMusicRepository {
         InnertubeParser.parseSearchPage(
             Innertube.searchContinuation(token),
             includeVideos = filter == SearchFilter.VIDEOS,
+            allowMixedVideos = filter == SearchFilter.ALL,
         ).let { page ->
             SearchPage(page.rows.distinctBy { it.identityKey() }, page.continuation)
         }
@@ -405,6 +407,7 @@ object YtMusicRepository {
 
     private fun SearchResult.identityKey(): String = when (this) {
         is SearchResult.TopTrack -> "v:${song.videoId}"
+        is SearchResult.TopBrowse -> "b:${item.browseId}"
         is SearchResult.Track -> "v:${song.videoId}"
         is SearchResult.Browse -> "b:${item.browseId}"
     }
