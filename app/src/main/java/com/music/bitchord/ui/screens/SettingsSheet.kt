@@ -157,6 +157,7 @@ import com.music.bitchord.ui.performance.resolvePerformanceRefreshRate
 import com.music.bitchord.ui.performance.supportedPerformanceRefreshRates
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.LocalMediaRepository
+import com.music.bitchord.data.AppUpdateChecker
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.settings.AppSettings
@@ -232,8 +233,8 @@ fun SettingsScreen(
     section: SettingsCategory? = null,
     /** Opens one category as a page of its own. */
     onOpenSection: (SettingsCategory) -> Unit = {},
-    /** Opens a choice with more options than its row can show, as a page. */
     onOpenChoice: (SettingsChoiceKind) -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -2201,6 +2202,34 @@ fun SettingsScreen(
         // The version line is the page's colophon, not a setting: it belongs to
         // the whole list, so it goes when the list is narrowed to a few rows.
         if (section == null && searchQuery.isBlank()) {
+            val availableUpdate by AppUpdateChecker.available.collectAsStateWithLifecycle()
+            var checkingUpdate by remember { mutableStateOf(false) }
+            var checkedUpToDate by remember { mutableStateOf(false) }
+            SettingsGroup(header = "Updates") {
+                SettingsRow(
+                    icon = SfIcons.Download,
+                    title = "Software Update",
+                    subtitle = when {
+                        checkingUpdate -> "Checking for updates…"
+                        availableUpdate != null -> "Update available: v${availableUpdate!!.version} — Tap to install"
+                        checkedUpToDate -> "Up to date (v$version)"
+                        else -> "Current version v$version — Tap to check"
+                    },
+                    onClick = {
+                        if (availableUpdate != null) {
+                            onOpenUpdate()
+                        } else if (!checkingUpdate) {
+                            backupScope.launch {
+                                checkingUpdate = true
+                                checkedUpToDate = false
+                                val found = AppUpdateChecker.check(force = true)
+                                checkingUpdate = false
+                                if (found != null) onOpenUpdate() else checkedUpToDate = true
+                            }
+                        }
+                    },
+                )
+            }
         Text(
             text = buildAnnotatedString {
                 append("Sentinel $version  ")

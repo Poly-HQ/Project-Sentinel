@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -66,6 +67,9 @@ object AppUpdateChecker {
     private const val PARTIAL_SUFFIX = ".part"
     private const val MAX_RETRIES = 5
     private const val RETRY_BASE_DELAY_MS = 1_000L
+    private const val CHECK_COOLDOWN_MS = 90_000L
+    @Volatile
+    private var lastCheckedAtMs = 0L
 
     /**
      * Owns the download so it isn't tied to the activity's composition: leaving
@@ -120,7 +124,11 @@ object AppUpdateChecker {
         val asset: UpdateAsset?,
     )
 
-    suspend fun check() = withContext(Dispatchers.IO) {
+    suspend fun check(force: Boolean = false): UpdateInfo? = withContext(Dispatchers.IO) {
+        if (!force && _available.value == null && System.currentTimeMillis() - lastCheckedAtMs < CHECK_COOLDOWN_MS) {
+            return@withContext _available.value
+        }
+        lastCheckedAtMs = System.currentTimeMillis()
         runCatching {
             val prefix = BuildConfig.UPDATE_APK_PREFIX
             val abis = Build.SUPPORTED_ABIS.toList()
@@ -139,19 +147,20 @@ object AppUpdateChecker {
                     apkSize = asset?.size,
                     notes = release["body"]?.jsonPrimitive?.contentOrNull,
                 )
+            } else {
+                _available.value = null
             }
         }
+        _available.value
     }
 
-    /**
-     * What one repo offers this app: its latest release, or for the TV app its
-     * newest TV APK. Null when the repo doesn't exist (yet), can't be reached,
-     * or has nothing for this app, so one repo's failure never hides the other.
-     */
-    private fun candidateFrom(repo: String, isTv: Boolean, abis: List<String>, prefix: String): Candidate? =
-        runCatching {
+    private fun candidateFrom(repo: String, isTv: Boolean, abis: List<String>, prefix: String): Candidate? {
+        val apiCandidate = runCatching {
             val request = Request.Builder()
                 .url(if (isTv) recentReleasesUrl(repo) else latestReleaseUrl(repo))
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Sentinel/${BuildConfig.VERSION_NAME}")
+                .header("Cache-Control", "no-cache")
                 .build()
             val body = Http.client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) null else response.body?.string()
@@ -164,6 +173,60 @@ object AppUpdateChecker {
                 val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
                 Candidate(release, tag.removePrefix("v"), selectUpdateApk(release, abis, prefix))
             }
+        }.getOrNull()
+        if (apiCandidate != null || isTv) return apiCandidate
+        return webFallbackCandidate(repo, abis, prefix)
+    }
+
+    private fun webFallbackCandidate(repo: String, abis: List<String>, prefix: String): Candidate? =
+        runCatching {
+            val request = Request.Builder()
+                .url("https://github.com/$repo/releases/latest")
+                .header("Accept", "application/json")
+                .header("User-Agent", "Sentinel/${BuildConfig.VERSION_NAME}")
+                .header("Cache-Control", "no-cache")
+                .build()
+            val (tag, body) = Http.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                val text = response.body?.string().orEmpty()
+                val jsonTag = runCatching {
+                    (json.parseToJsonElement(text) as? JsonObject)?.get("tag_name")?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                val urlTag = response.request.url.toString()
+                    .substringAfter("/releases/tag/", "")
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .takeIf { it.isNotBlank() }
+                (jsonTag ?: urlTag) to text
+            }
+            val resolvedTag = tag?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val version = resolvedTag.removePrefix("v")
+            if (version.isBlank()) return@runCatching null
+            val htmlUrl = "https://github.com/$repo/releases/tag/$resolvedTag"
+            val candidateNames = abis.map { "${prefix}v${version}_$it.apk" } + "${prefix}v${version}.apk"
+            val asset = candidateNames.firstNotNullOfOrNull { name ->
+                val downloadUrl = "https://github.com/$repo/releases/download/$resolvedTag/$name"
+                runCatching {
+                    val head = Request.Builder()
+                        .url(downloadUrl)
+                        .head()
+                        .header("User-Agent", "Sentinel/${BuildConfig.VERSION_NAME}")
+                        .build()
+                    Http.client.newCall(head).execute().use { resp ->
+                        if (resp.isSuccessful || resp.code in 300..399) {
+                            val size = resp.header("Content-Length")?.toLongOrNull()
+                            UpdateAsset(name, downloadUrl, null, size)
+                        } else null
+                    }
+                }.getOrNull()
+            }
+            val releaseObj = JsonObject(
+                mapOf(
+                    "html_url" to JsonPrimitive(htmlUrl),
+                    "tag_name" to JsonPrimitive(resolvedTag),
+                ),
+            )
+            Candidate(releaseObj, version, asset)
         }.getOrNull()
 
     /**

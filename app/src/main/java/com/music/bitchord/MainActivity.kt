@@ -964,20 +964,20 @@ private fun BitChordApp(
     // once-per-launch popup version of the same news. `updateDialogShown`
     // rides out configuration changes on rememberSaveable so a rotation
     // doesn't bring it back — only a fresh launch does.
-    var updateDialogShown by rememberSaveable { mutableStateOf(false) }
+    var lastShownUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     val updateAvailable by viewModel.updateAvailable.collectAsStateWithLifecycle()
 
-    /**
-     * The single gate both surfaces read, so the icon can't announce the update
-     * a beat before the popup does — they're one piece of news, and staggering
-     * them made the top bar look like it had caught something the app hadn't.
-     */
     val updateNotice = updateAvailable
 
-    LaunchedEffect(updateNotice) {
-        if (updateNotice != null && !updateDialogShown) {
-            updateDialogShown = true
+    LaunchedEffect(appForeground) {
+        if (appForeground) AppUpdateChecker.check()
+    }
+
+    LaunchedEffect(updateNotice?.version) {
+        val version = updateNotice?.version
+        if (version != null && lastShownUpdateVersion != version) {
+            lastShownUpdateVersion = version
             showUpdateDialog = true
         }
     }
@@ -3459,6 +3459,7 @@ private fun BitChordApp(
                                     onEditProxy = { showProxyEditor = true },
                                     onConfirmBitPerfect = { confirmBitPerfect = it },
                                     onConfirmFixedVolume = { confirmFixedVolume = true },
+                                    onOpenUpdate = { showUpdateDialog = true },
                                     contentPadding = listPadding,
                                 )
                             } else if (page != null) {

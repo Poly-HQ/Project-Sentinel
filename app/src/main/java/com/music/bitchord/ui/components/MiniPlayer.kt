@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import com.music.bitchord.ui.player.rememberArtworkAuraColors
+import com.music.bitchord.ui.rememberIsForeground
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -640,60 +644,69 @@ internal fun MiniThumbnailAura(song: Song, modifier: Modifier = Modifier) {
     if (c0 == Color.Transparent && c1 == Color.Transparent && c2 == Color.Transparent && c3 == Color.Transparent) {
         return
     }
+    val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val foreground = rememberIsForeground()
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(reduceAnimation, foreground) {
+        if (reduceAnimation || !foreground) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phase.floatValue += dt * 1.15f
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
     Canvas(modifier = modifier) {
         val h = size.height
-        val w = size.width
-        val thumbCenterX = h * 0.57f
+        val thumbCenterX = (ROW_PADDING_HORIZONTAL + 20.dp).toPx()
         val thumbCenterY = h * 0.5f
+        val orbitR = h * 0.24f
+        val t = phase.floatValue
 
-        drawRect(
-            brush = Brush.horizontalGradient(
-                0f to c0.copy(alpha = 0.22f),
-                0.32f to c1.copy(alpha = 0.16f),
-                0.68f to c2.copy(alpha = 0.14f),
-                1f to c3.copy(alpha = 0.18f),
-            ),
-        )
+        val pulse0 = 1f + 0.08f * sin(t * 0.9f)
+        val pulse1 = 1f + 0.08f * sin(t * 1.1f + 1.8f)
+        val pulse2 = 1f + 0.08f * sin(t * 0.75f + 3.2f)
+        val pulse3 = 1f + 0.08f * sin(t * 1.25f + 4.7f)
 
         val blooms = arrayOf(
-            Triple(Offset(thumbCenterX - h * 0.35f, thumbCenterY - h * 0.38f), h * 1.45f, c0),
-            Triple(Offset(thumbCenterX - h * 0.28f, thumbCenterY + h * 0.42f), h * 1.50f, c1),
-            Triple(Offset(thumbCenterX + h * 0.42f, thumbCenterY - h * 0.36f), h * 1.65f, c2),
-            Triple(Offset(thumbCenterX + h * 0.48f, thumbCenterY + h * 0.40f), h * 1.80f, c3),
+            Triple(
+                Offset(thumbCenterX + orbitR * cos(t * 0.9f), thumbCenterY + orbitR * sin(t * 0.8f)),
+                h * 0.88f * pulse0,
+                c0 to 0.54f,
+            ),
+            Triple(
+                Offset(thumbCenterX + orbitR * cos(-t * 1.1f + 1.8f), thumbCenterY + orbitR * sin(-t * 0.95f + 1.4f)),
+                h * 0.84f * pulse1,
+                c1 to 0.48f,
+            ),
+            Triple(
+                Offset(thumbCenterX + orbitR * 1.15f * sin(t * 0.75f + 3.2f), thumbCenterY + orbitR * cos(t * 1.05f + 2.6f)),
+                h * 0.92f * pulse2,
+                c2 to 0.42f,
+            ),
+            Triple(
+                Offset(thumbCenterX + orbitR * 0.95f * cos(t * 1.25f + 4.7f), thumbCenterY + orbitR * 0.9f * sin(-t * 0.85f + 4.1f)),
+                h * 0.80f * pulse3,
+                c3 to 0.38f,
+            ),
         )
-        for ((center, radius, color) in blooms) {
+        for ((center, radius, colorAndAlpha) in blooms) {
+            val (color, peakAlpha) = colorAndAlpha
             if (color == Color.Transparent) continue
-            drawRect(
+            drawCircle(
                 brush = Brush.radialGradient(
-                    0f to color.copy(alpha = 0.48f),
-                    0.46f to color.copy(alpha = 0.20f),
+                    0f to color.copy(alpha = peakAlpha),
+                    0.52f to color.copy(alpha = peakAlpha * 0.38f),
                     1f to Color.Transparent,
                     center = center,
                     radius = radius,
                 ),
-            )
-        }
-
-        if (c2 != Color.Transparent) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    0f to c2.copy(alpha = 0.24f),
-                    0.5f to c2.copy(alpha = 0.10f),
-                    1f to Color.Transparent,
-                    center = Offset(w * 0.52f, h * 0.22f),
-                    radius = h * 2.2f,
-                ),
-            )
-        }
-        if (c3 != Color.Transparent) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    0f to c3.copy(alpha = 0.24f),
-                    0.5f to c3.copy(alpha = 0.10f),
-                    1f to Color.Transparent,
-                    center = Offset(w * 0.88f, h * 0.78f),
-                    radius = h * 2.3f,
-                ),
+                radius = radius,
+                center = center,
             )
         }
     }
