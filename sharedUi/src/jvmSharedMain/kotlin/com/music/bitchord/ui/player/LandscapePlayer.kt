@@ -40,6 +40,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +71,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.music.bitchord.ui.graphics.FADE_CURVE_STOPS
 import com.music.bitchord.ui.graphics.smootherStep
 import com.music.bitchord.ui.components.ExplicitBadge
@@ -189,8 +192,8 @@ internal fun LandscapePlayerLayout(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val compact = maxHeight < LANDSCAPE_COMPACT_HEIGHT
             val gutter = if (compact) LANDSCAPE_GUTTER_COMPACT else PLAYER_GUTTER
-            val artWidth = minOf(maxWidth * 0.48f, maxHeight * 1.12f)
-            val rightStart = (artWidth * 0.88f).coerceAtLeast(maxWidth * 0.44f)
+            val artWidth = minOf(maxWidth * 0.46f, maxHeight * 1.06f)
+            val rightStart = (artWidth * 0.96f + 16.dp).coerceAtLeast(maxWidth * 0.48f)
 
             artwork(
                 Modifier
@@ -212,7 +215,7 @@ internal fun LandscapePlayerLayout(
                     .padding(
                         end = gutter,
                         top = if (compact) 10.dp else 18.dp,
-                        bottom = if (compact) 6.dp else 14.dp,
+                        bottom = if (compact) 8.dp else 16.dp,
                     ),
             ) {
                 AnimatedContent(
@@ -394,14 +397,13 @@ internal fun LandscapeMainPane(
     inlineLyrics: @Composable () -> Unit,
     scrubber: @Composable () -> Unit,
     transport: @Composable () -> Unit,
-    outputRow: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier.fillMaxSize(),
     ) {
         credits()
-        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -412,10 +414,8 @@ internal fun LandscapeMainPane(
         }
         Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
         scrubber()
-        Spacer(Modifier.height(if (compact) 2.dp else 6.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
         transport()
-        Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-        outputRow()
     }
 }
 
@@ -442,6 +442,8 @@ internal fun LandscapeCredits(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     iconSize: androidx.compose.ui.unit.Dp = 19.dp,
+    onOpenCast: (() -> Unit)? = null,
+    castConnected: Boolean = false,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         SlidingSongInfo(
@@ -455,7 +457,11 @@ internal fun LandscapeCredits(
                 val artistColor = chromeWhite(0.55f)
                 MarqueeText(
                     text = song.title,
-                    style = if (compact) MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.titleLarge,
+                    style = if (compact) {
+                        MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    },
                     color = Color.White,
                     onOverflowChange = { titleOverflowing = it },
                     leading = if (song.isExplicit == true) {
@@ -471,7 +477,11 @@ internal fun LandscapeCredits(
                     credits = remember(song.artist, song.artists, song.artistId) {
                         artistCredits(song.artist, song.artists, song.artistId)
                     },
-                    style = (if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium).copy(fontWeight = FontWeight.W500),
+                    style = if (compact) {
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.W500)
+                    } else {
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.W500)
+                    },
                     color = artistColor,
                     startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
                     onOpenArtist = onOpenArtist,
@@ -479,10 +489,19 @@ internal fun LandscapeCredits(
             }
         }
         Spacer(Modifier.width(10.dp))
-        // Same gate as the portrait player's: no account to like against for a
-        // guest — but a device file is liked on the device, which needs none.
-        // An in-app YouTube download keeps its account identity.
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onOpenCast != null) {
+                CircleGlyph(
+                    icon = if (castConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                    contentDescription = stringResource(Res.string.cast),
+                    onClick = onOpenCast,
+                    active = castConnected,
+                    haptic = Haptic.Tap,
+                    showDisc = false,
+                    iconSize = iconSize - 2.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             if (signedIn || song.usesDeviceLikes(signedIn)) {
                 val liked = likeStatus == LikeStatus.LIKE
                 CircleGlyph(
@@ -496,7 +515,7 @@ internal fun LandscapeCredits(
                     showDisc = false,
                     iconSize = iconSize,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
             }
             CircleGlyph(
                 icon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,

@@ -2281,16 +2281,16 @@ internal fun LyricsPanel(
                 val alignEnd = duet && line.alignment == LyricAlignment.End
                 val style = if (compact) {
                     if (isSynced) {
-                        MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 17.sp,
-                            lineHeight = 22.sp,
+                        MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 21.sp,
+                            lineHeight = 27.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                         )
                     } else {
-                        MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 24.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = if (alignEnd) TextAlign.End else TextAlign.Start,
                         )
@@ -2444,8 +2444,8 @@ internal fun LyricsPanel(
                 // seeks to the same place.
                 val sub = subReveal.lines?.getOrNull(index)
                 val subStyle = style.copy(
-                    fontSize = if (compact) 12.sp else SUB_LYRIC_FONT_SIZE,
-                    lineHeight = if (compact) 16.sp else SUB_LYRIC_LINE_HEIGHT,
+                    fontSize = if (compact) 14.sp else SUB_LYRIC_FONT_SIZE,
+                    lineHeight = if (compact) 18.sp else SUB_LYRIC_LINE_HEIGHT,
                     fontWeight = FontWeight.Bold,
                 )
                 // The answering voice is only on screen while it is being sung,

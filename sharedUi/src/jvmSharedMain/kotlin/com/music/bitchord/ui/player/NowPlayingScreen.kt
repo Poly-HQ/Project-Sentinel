@@ -2586,6 +2586,7 @@ fun NowPlayingScreen(
                         }
                     },
                     mainPane = { compact ->
+                        val castState by PlayerPlatform.host.castState.collectAsStateWithLifecycle()
                         LandscapeMainPane(
                             compact = compact,
                             credits = {
@@ -2601,6 +2602,8 @@ fun NowPlayingScreen(
                                     onOpenArtist = onOpenArtist,
                                     compact = compact,
                                     iconSize = if (compact) 21.dp else 24.dp,
+                                    onOpenCast = { showCast = true },
+                                    castConnected = castState.connectedName != null,
                                 )
                             },
                             inlineLyrics = {
@@ -2666,13 +2669,6 @@ fun NowPlayingScreen(
                                     compact = compact,
                                     small = true,
                                     animationsActive = !panelOpen,
-                                )
-                            },
-                            outputRow = {
-                                LandscapeOutputRow(
-                                    accountName = accountName,
-                                    onOpenOutput = openAudioOutput,
-                                    onOpenCast = { showCast = true },
                                 )
                             },
                         )
