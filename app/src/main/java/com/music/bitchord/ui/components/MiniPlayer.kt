@@ -542,7 +542,7 @@ fun MiniPlayer(
                     .playerDockArt(dock, ART_CORNER)
                     .graphicsLayer {
                         if (thumbGlow != Color.Transparent) {
-                            shape = artShape
+                            this.shape = artShape
                             clip = false
                             shadowElevation = 14.dp.toPx()
                             ambientShadowColor = thumbGlow.copy(alpha = 0.85f)

@@ -762,8 +762,7 @@ internal fun AndroidMusicVideo(
                     }
                     textureView = texture
                     texture.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        applyTransform(requestedAspect, requestedFit)
-                        applyEffects(requestedFade, requestedBlurPx)
+                        reapply()
                     }
                     addView(texture)
                 }
@@ -809,6 +808,11 @@ private class VideoFadeFrame(context: Context) : FrameLayout(context) {
             fadeGradient = null
             invalidate()
         }
+
+    fun reapply() {
+        applyTransform(requestedAspect, requestedFit)
+        applyEffects(requestedFade, requestedBlurPx)
+    }
 
     fun applyTransform(clipAspect: Float, fit: Boolean) {
         requestedAspect = clipAspect
