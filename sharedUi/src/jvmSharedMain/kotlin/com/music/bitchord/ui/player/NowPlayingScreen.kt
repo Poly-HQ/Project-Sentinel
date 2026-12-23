@@ -34,6 +34,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -564,7 +565,7 @@ private class DockFrame {
     var anchorFor = IntSize.Zero
     /** The mini player's cover, in the sleeve's box. */
     var miniInBox: Rect? = null
-    /** The sheet's offset this frame, in the whole pixels it is placed at. */
+    var frozenMini: Rect? = null
     var offset = 0f
     /** How much of that the artwork rides — see `dockRide`. */
     var ride = 0f
@@ -1268,6 +1269,7 @@ fun NowPlayingScreen(
         queueOpen = false
     }
     val closeLyrics: () -> Unit = {
+        if (!queueOpen) queueSlide.floatValue = 0f
         lyricsControlsOpen = false
         lyricsOpen = false
     }
@@ -1445,8 +1447,12 @@ fun NowPlayingScreen(
     // [QUEUE_CARRY_FRACTION] has to fall back to 0 just as surely as one that
     // carried has to finish reaching 1.
     var queueReleased by remember { mutableIntStateOf(0) }
-    LaunchedEffect(queueOpen, queueDragging, queueReleased) {
+    LaunchedEffect(queueOpen, queueDragging, queueReleased, lyricsOpen) {
         if (queueDragging) return@LaunchedEffect
+        if (lyricsOpen && !queueOpen) {
+            queueSlide.floatValue = 1f
+            return@LaunchedEffect
+        }
         val target = if (queueOpen) 1f else 0f
         val from = queueSlide.floatValue
         if (from == target) return@LaunchedEffect
@@ -2593,15 +2599,40 @@ fun NowPlayingScreen(
                             // Put away for the trip to the mini player, as the
                             // portrait card is: the cover in the bar is the still.
                             if (videoMode) {
-                                WhileShown({ !docking() }) {
+                                WhileShown({ !docking() || dockT() > 0.08f }) {
+                                    val videoShape = landscapeArtShape()
+                                    val videoColors = cachedArtworkPalette(remoteArt)?.colors.orEmpty()
+                                    val videoGlow = videoColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
+                                        ?: videoColors.firstOrNull()?.takeIf { it != Color.Unspecified }
+                                        ?: Color.White.copy(alpha = 0.28f)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .background(
+                                                Brush.radialGradient(
+                                                    0f to videoGlow.copy(alpha = 0.34f),
+                                                    0.68f to videoGlow.copy(alpha = 0.14f),
+                                                    1f to Color.Transparent,
+                                                ),
+                                                shape = videoShape,
+                                            )
                                             .graphicsLayer {
-                                                shape = landscapeArtShape()
+                                                shape = videoShape
                                                 clip = true
+                                                shadowElevation = 28f
+                                                ambientShadowColor = videoGlow.copy(alpha = 0.65f)
+                                                spotShadowColor = videoGlow.copy(alpha = 0.55f)
                                             }
-                                            .background(Color.Black),
+                                            .background(Color.Black)
+                                            .border(
+                                                width = 1.dp,
+                                                brush = Brush.verticalGradient(
+                                                    0f to Color.White.copy(alpha = 0.26f),
+                                                    0.5f to videoGlow.copy(alpha = 0.18f),
+                                                    1f to Color.White.copy(alpha = 0.06f),
+                                                ),
+                                                shape = videoShape,
+                                            ),
                                     ) {
                                         if (!videoRendered) VideoLoadingBackdrop(Modifier.fillMaxSize())
                                         MusicVideoSurface(
@@ -2657,22 +2688,7 @@ fun NowPlayingScreen(
                                     iconSize = 25.dp,
                                 )
                             },
-                            lyricStrip = if (syncedLyricsEnabled && !hideLyricsPreview) {
-                                {
-                                    CurrentLyricStrip(
-                                        lines = lyricsTranslation.displayedLyrics,
-                                        trackKey = song.videoId,
-                                        playhead = lyricsPlayhead,
-                                        isPlaying = isPlaying && position.advancing,
-                                        durationMs = durationMs,
-                                        lyricsUnavailable = lyricsUnavailable,
-                                        loadingText = lyricsLoadingText,
-                                        onClick = openLyrics,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
+                            lyricStrip = null,
                             scrubber = {
                                 PlayerScrubber(
                                     shown = shown,
@@ -3706,8 +3722,11 @@ fun NowPlayingScreen(
                         // padding below the player's top (see [bannerBottom]), and the
                         // player wherever the sheet has put it this frame.
                         fun miniInBox(): Rect? {
-                            if (dock == null || !docking()) return null
-                            val mini = dock.miniArtOnScreen() ?: return null
+                            if (dock == null || !docking()) {
+                                dockFrame.frozenMini = null
+                                return null
+                            }
+                            val mini = dockFrame.frozenMini ?: dock.miniArtOnScreen()?.also { dockFrame.frozenMini = it } ?: return null
                             val anchor = dockFrame.anchor ?: return null
                             val offset = dock.offset() ?: return null
                             dockFrame.offset = offset.toInt().toFloat()
@@ -4175,60 +4194,102 @@ fun NowPlayingScreen(
                         // is the still sleeve, and for the trip to the mini player,
                         // which takes the picture over.
                         if (videoMode) {
-                            WhileShown({ !collapsePastHalf && !docking() }) {
+                            WhileShown({ !collapsePastHalf && dockT() > 0.08f }) {
                                 val videoAspect by PlayerPlatform.host.musicVideoAspect
                                     .collectAsStateWithLifecycle()
                                 val aspect = videoAspect.coerceIn(1f, 2.4f)
+                                val videoShape = RoundedCornerShape(12.dp)
+                                val videoColors = cachedArtworkPalette(remoteArt)?.colors.orEmpty()
+                                val videoGlow = videoColors.getOrNull(1)?.takeIf { it != Color.Unspecified }
+                                    ?: videoColors.firstOrNull()?.takeIf { it != Color.Unspecified }
+                                    ?: Color.White.copy(alpha = 0.28f)
                                 Box(
                                     modifier = Modifier
-                                        .offset {
-                                            if (squareVideo) {
-                                                val side = artSize().roundToPx()
-                                                return@offset IntOffset(
-                                                    fromStart(artStart().roundToPx().toFloat(), side.toFloat()).roundToInt(),
-                                                    artTop().roundToPx(),
+                                        .layout { measurable, _ ->
+                                            val openWidth = if (squareVideo) artSize().roundToPx().toFloat() else boxWidthPx.toFloat()
+                                            val openHeight = if (squareVideo) openWidth else openWidth / aspect
+                                            val openLeft = if (squareVideo) fromStart(artStart().roundToPx().toFloat(), openWidth) else 0f
+                                            val openTop = if (squareVideo) {
+                                                artTop().roundToPx().toFloat()
+                                            } else {
+                                                (artTop() + artSize() / 2).roundToPx() - openHeight / 2f
+                                            }
+                                            val openRect = Rect(openLeft, openTop, openLeft + openWidth, openTop + openHeight)
+                                            val mini = miniInBox()
+                                            val targetRect = towardsDock(openRect, mini)
+                                            val w = targetRect.width.roundToInt().coerceAtLeast(1)
+                                            val h = targetRect.height.roundToInt().coerceAtLeast(1)
+                                            val placeable = measurable.measure(Constraints.fixed(w, h))
+                                            layout(w, h) {
+                                                placeable.placeRelative(
+                                                    targetRect.left.roundToInt(),
+                                                    targetRect.top.roundToInt(),
                                                 )
                                             }
-                                            val height = (boxWidthPx / aspect).roundToInt()
-                                            val centre = (artTop() + artSize() / 2).roundToPx()
-                                            IntOffset(0, centre - height / 2)
-                                        }
-                                        .layout { measurable, _ ->
-                                            val width = if (squareVideo) artSize().roundToPx() else boxWidthPx
-                                            val height = if (squareVideo) width else (boxWidthPx / aspect).roundToInt()
-                                            val placeable = measurable.measure(Constraints.fixed(width, height))
-                                            layout(width, height) { placeable.placeRelative(0, 0) }
                                         }
                                         .graphicsLayer {
-                                            alpha = (1f - p() * 2f).coerceIn(0f, 1f)
-                                            translationX = swipeSettle.value * (1f - p())
+                                            alpha = ((1f - p() * 2f).coerceIn(0f, 1f)) * (if (docking()) (dockT() / 0.25f).coerceIn(0f, 1f) else 1f)
+                                            translationX = swipeSettle.value * (1f - p()) * dockT()
                                         },
                                 ) {
-                                    // Black with a spinner under the picture until
-                                    // its first frame lands.
-                                    if (!videoRendered) {
-                                        VideoLoadingBackdrop(
-                                            Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(10.dp)),
-                                        )
-                                    }
-                                    MusicVideoSurface(
-                                        videoId = song.videoId,
-                                        fit = !squareVideo,
-                                        onRenderedChanged = { videoRendered = it },
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .clip(RoundedCornerShape(10.dp)),
+                                            .graphicsLayer {
+                                                scaleX = 1.07f
+                                                scaleY = 1.12f
+                                                alpha = (0.7f * dockT()).coerceIn(0f, 0.7f)
+                                            }
+                                            .background(
+                                                Brush.radialGradient(
+                                                    0f to videoGlow.copy(alpha = 0.45f),
+                                                    0.62f to videoGlow.copy(alpha = 0.16f),
+                                                    1f to Color.Transparent,
+                                                ),
+                                                shape = RoundedCornerShape(22.dp),
+                                            ),
                                     )
-                                    VideoCornerControls(
-                                        fullscreen = false,
-                                        onToggleFullscreen = enterFullscreen,
-                                        onOpenQuality = { showVideoQuality = true },
+                                    Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(8.dp),
-                                    )
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                shape = videoShape
+                                                clip = true
+                                                shadowElevation = 24f * dockT()
+                                                ambientShadowColor = videoGlow.copy(alpha = 0.65f)
+                                                spotShadowColor = videoGlow.copy(alpha = 0.55f)
+                                            }
+                                            .background(Color.Black)
+                                            .border(
+                                                width = 1.dp,
+                                                brush = Brush.verticalGradient(
+                                                    0f to Color.White.copy(alpha = 0.26f),
+                                                    0.5f to videoGlow.copy(alpha = 0.18f),
+                                                    1f to Color.White.copy(alpha = 0.06f),
+                                                ),
+                                                shape = videoShape,
+                                            ),
+                                    ) {
+                                        if (!videoRendered) {
+                                            VideoLoadingBackdrop(Modifier.fillMaxSize())
+                                        }
+                                        MusicVideoSurface(
+                                            videoId = song.videoId,
+                                            fit = !squareVideo,
+                                            onRenderedChanged = { videoRendered = it },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (!docking()) {
+                                            VideoCornerControls(
+                                                fullscreen = false,
+                                                onToggleFullscreen = enterFullscreen,
+                                                onOpenQuality = { showVideoQuality = true },
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4665,41 +4726,6 @@ fun NowPlayingScreen(
                     // loading, "not available", status and blank lines titleMedium's
                     // 24sp, taller again in Devanagari or Thai — so every track change
                     // (sung line → loading line) grew the deck and shrank the sleeve.
-                    val lyricsPreviewHidden = hideLyricsPreview || !syncedLyricsEnabled
-                    // Animated, so opening the lyrics panel eases the controls down
-                    // to make room for the source label rather than snapping them.
-                    val lyricSlot by animateDpAsState(
-                        targetValue = if (lyricsPreviewHidden && !lyricsOpen) 0.dp else lyricSlotHeight,
-                        label = "lyricSlot",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            // When there is no preview to show, collapse the slot
-                            // rather than leave an empty gap where the line would be.
-                            .height(lyricSlot)
-                            // Clipped only mid-animation: at rest the lines sit 6dp
-                            // low and are meant to overhang the slot.
-                            .then(if (lyricSlot < lyricSlotHeight) Modifier.clipToBounds() else Modifier),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                    if (!lyricsOpen && !lyricsPreviewHidden) {
-                        CurrentLyricStrip(
-                            lines = lyricsTranslation.displayedLyrics,
-                            trackKey = song.videoId,
-                            playhead = lyricsPlayhead,
-                            isPlaying = isPlaying && position.advancing,
-                            durationMs = durationMs,
-                            lyricsUnavailable = lyricsUnavailable,
-                            loadingText = lyricsLoadingText,
-                            // Still visible over the queue, so still a valid way in:
-                            // opens the same full lyrics panel it always has, closing
-                            // the queue behind it the same way the "Up next" glyph
-                            // closes lyrics behind the queue.
-                            onClick = openLyrics,
-                        )
-                    }
-                    }
                     val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
                     PlayerScrubber(
                         shown = shown,

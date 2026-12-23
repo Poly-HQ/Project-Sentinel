@@ -55,6 +55,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -598,9 +599,12 @@ private fun SharedTransitionScope.InlineAccessory(
             modifier = modifier
                 .then(
                     if (isAccessoryShared) {
-                        Modifier.sharedElement(
+                        Modifier.sharedBounds(
                             sharedContentState = rememberSharedContentState("accessory"),
-                            animatedVisibilityScope = animatedVisibilityScope
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(120)),
+                            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
                         )
                     } else {
                         Modifier.animateEnterExitAccessory(
@@ -723,9 +727,12 @@ private fun SharedTransitionScope.ExpandedAccessory(
         modifier = modifier
             .then(
                 if (isAccessoryShared) {
-                    Modifier.sharedElement(
+                    Modifier.sharedBounds(
                         sharedContentState = rememberSharedContentState("accessory"),
-                        animatedVisibilityScope = animatedVisibilityScope
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(120)),
+                        resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
                     )
                 } else {
                     Modifier.animateEnterExitAccessory(
