@@ -1092,7 +1092,11 @@ fun SettingsScreen(
                         icon = SfIcons.SurroundSound,
                         title = "Music Haptics",
                         subtitle = if (musicHapticsEnabled) {
-                            val modeLabel = if (musicHapticsMode == 0) "Bass Only" else "Full Rhythm"
+                            val modeLabel = when (musicHapticsMode) {
+                                0 -> "Bass Only"
+                                2 -> "Dance / Bass Boost"
+                                else -> "Adaptive"
+                            }
                             val levelLabel = when (musicHapticsIntensity) {
                                 0 -> "Subtle"
                                 2 -> "Strong"
@@ -1127,12 +1131,16 @@ fun SettingsScreen(
                     )
                 }
                 row("Haptics Mode", "haptics", "bass", "rhythm") {
-                    val modeLabel = if (musicHapticsMode == 0) "Bass Only" else "Full Rhythm"
+                    val modeLabel = when (musicHapticsMode) {
+                        0 -> "Bass Only"
+                        2 -> "Dance / Bass Boost"
+                        else -> "Adaptive"
+                    }
                     SettingsRow(
                         icon = SfIcons.Tune,
                         title = "Haptics Mode",
                         subtitle = "Tap to switch: $modeLabel",
-                        onClick = { AppSettings.setMusicHapticsMode(if (musicHapticsMode == 0) 1 else 0) },
+                        onClick = { AppSettings.setMusicHapticsMode((musicHapticsMode + 1) % 3) },
                     )
                 }
             }

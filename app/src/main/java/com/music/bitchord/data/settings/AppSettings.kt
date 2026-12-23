@@ -1251,7 +1251,7 @@ object AppSettings {
         spatialAudio.value = prefs.getBoolean(KEY_SPATIAL_AUDIO, false)
         musicHapticsEnabled.value = prefs.getBoolean(KEY_MUSIC_HAPTICS_ENABLED, false)
         musicHapticsIntensity.value = prefs.getInt(KEY_MUSIC_HAPTICS_INTENSITY, 1).coerceIn(0, 2)
-        musicHapticsMode.value = prefs.getInt(KEY_MUSIC_HAPTICS_MODE, 1).coerceIn(0, 1)
+        musicHapticsMode.value = prefs.getInt(KEY_MUSIC_HAPTICS_MODE, 1).coerceIn(0, 2)
         equalizerEnabled.value = prefs.getBoolean(KEY_EQ_ENABLED, false)
         equalizerMode.value = runCatching {
             EqualizerMode.valueOf(prefs.getString(KEY_EQ_MODE, null) ?: EqualizerMode.DYNAMIC.name)
@@ -1674,7 +1674,7 @@ object AppSettings {
     }
 
     fun setMusicHapticsMode(value: Int) {
-        val clamped = value.coerceIn(0, 1)
+        val clamped = value.coerceIn(0, 2)
         musicHapticsMode.value = clamped
         prefs.edit().putInt(KEY_MUSIC_HAPTICS_MODE, clamped).apply()
     }
