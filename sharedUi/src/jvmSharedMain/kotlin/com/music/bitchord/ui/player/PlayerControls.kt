@@ -2359,10 +2359,17 @@ private fun LosslessOrStats(
             animated = true,
             modifier = modifier,
         )
-        nerdStats?.isDolbyAtmos == true || spatialAudio -> LosslessLabel(
+        nerdStats?.isDolbyAtmos == true -> LosslessLabel(
             text = "Dolby Atmos",
             animated = true,
             iconPainter = painterResource(Res.drawable.ic_dolby_atmos),
+            modifier = modifier,
+        )
+        spatialAudio -> LosslessLabel(
+            text = "Spatial Audio",
+            animated = true,
+            iconPainter = rememberVectorPainter(Icons.Rounded.Headphones),
+            iconSize = 13.dp,
             modifier = modifier,
         )
         // Lossy, but the good end of lossy — a module's 320kbps tier, which

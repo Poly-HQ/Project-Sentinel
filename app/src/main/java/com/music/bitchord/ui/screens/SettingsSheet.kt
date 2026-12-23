@@ -255,6 +255,9 @@ fun SettingsScreen(
     // which caches the codec-list walk for the life of the process.
     val dolbyAtmosSupported = DeviceCodecs.playsDolbyAtmos
     val spatialAudio by AppSettings.spatialAudio.collectAsStateWithLifecycle()
+    val musicHapticsEnabled by AppSettings.musicHapticsEnabled.collectAsStateWithLifecycle()
+    val musicHapticsIntensity by AppSettings.musicHapticsIntensity.collectAsStateWithLifecycle()
+    val musicHapticsMode by AppSettings.musicHapticsMode.collectAsStateWithLifecycle()
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val bestPart by AppSettings.showBestPart.collectAsStateWithLifecycle()
     val listenTogetherButton by AppSettings.showListenTogetherButton.collectAsStateWithLifecycle()
@@ -1081,6 +1084,56 @@ fun SettingsScreen(
                             )
                         },
                         onClick = { AppSettings.setSpatialAudio(!spatialAudio) },
+                    )
+                }
+            }
+            row("Music Haptics", "vibration", "haptics", "bass", "rhythm") {
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = SfIcons.SurroundSound,
+                        title = "Music Haptics",
+                        subtitle = if (musicHapticsEnabled) {
+                            val modeLabel = if (musicHapticsMode == 0) "Bass Only" else "Full Rhythm"
+                            val levelLabel = when (musicHapticsIntensity) {
+                                0 -> "Subtle"
+                                2 -> "Strong"
+                                else -> "Normal"
+                            }
+                            "$modeLabel · $levelLabel (real-time song pulse)"
+                        } else {
+                            "Feel bass and beats in real time on linear haptic motors"
+                        },
+                        trailing = {
+                            IosSwitch(
+                                checked = musicHapticsEnabled,
+                                onCheckedChange = AppSettings::setMusicHapticsEnabled,
+                            )
+                        },
+                        onClick = { AppSettings.setMusicHapticsEnabled(!musicHapticsEnabled) },
+                    )
+                }
+            }
+            if (musicHapticsEnabled) {
+                row("Haptics Intensity", "haptics", "strength") {
+                    val levelLabel = when (musicHapticsIntensity) {
+                        0 -> "Subtle"
+                        2 -> "Strong"
+                        else -> "Normal"
+                    }
+                    SettingsRow(
+                        icon = SfIcons.Tune,
+                        title = "Haptics Intensity",
+                        subtitle = "Tap to cycle: $levelLabel",
+                        onClick = { AppSettings.setMusicHapticsIntensity((musicHapticsIntensity + 1) % 3) },
+                    )
+                }
+                row("Haptics Mode", "haptics", "bass", "rhythm") {
+                    val modeLabel = if (musicHapticsMode == 0) "Bass Only" else "Full Rhythm"
+                    SettingsRow(
+                        icon = SfIcons.Tune,
+                        title = "Haptics Mode",
+                        subtitle = "Tap to switch: $modeLabel",
+                        onClick = { AppSettings.setMusicHapticsMode(if (musicHapticsMode == 0) 1 else 0) },
                     )
                 }
             }

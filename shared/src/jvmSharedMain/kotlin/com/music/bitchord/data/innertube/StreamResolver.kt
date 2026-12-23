@@ -779,7 +779,7 @@ object StreamResolver {
      * still without a playable link at a second and a half is stuck on
      * something, a slow client or a slow connection.
      */
-    private const val HEDGE_DELAY_MS = 1_500L
+    private const val HEDGE_DELAY_MS = 900L
 
     /** Logs how long [block] took, whatever it returns — a timing probe, not a control flow change. */
     private suspend inline fun <T> timed(label: String, block: suspend () -> T): T {
@@ -1115,7 +1115,7 @@ object StreamResolver {
             .build()
     }
 
-    private const val PROBE_TIMEOUT_SECONDS = 6L
+    private const val PROBE_TIMEOUT_SECONDS = 4L
 
     /** Where googlevideo stops authorising some clients' URLs (InnerTubeX: "CDN 403 after 1 MiB"). */
     private const val AUTH_BOUNDARY_BYTES = 1024L * 1024

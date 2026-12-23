@@ -811,6 +811,8 @@ class PlaybackService : MediaLibraryService() {
      */
     private val spatialAudioProcessorA = SpatialAudioProcessor()
     private val spatialAudioProcessorB = SpatialAudioProcessor()
+    private lateinit var musicHaptics: MusicHapticsEngine
+    @Volatile private var musicHapticsSampleRate = 0
     private val equalizerProcessorA = EqualizerProcessor()
     private val equalizerProcessorB = EqualizerProcessor()
     private val transitionFilterA = TransitionFilterProcessor()
@@ -1730,6 +1732,7 @@ class PlaybackService : MediaLibraryService() {
         // FLAC playing its cached Opus with no second look, permanently, because
         // its id was still recorded as answered. Both are documented where the
         // state lives.
+        musicHaptics = MusicHapticsEngine(this)
         NerdStats.forgetLastSession()
         localBitrateCache.clear()
         measuredBitrateCache.clear()
@@ -8253,7 +8256,22 @@ class PlaybackService : MediaLibraryService() {
             // them for the same reason: it belongs to the listener and
             // the whole session, while the transition filter belongs to
             // one handoff and has to have the last word on it.
-            val dspChain = DspChain(spatial, equalizer, transition, loudness, karaoke)
+            val dspChain = DspChain(
+                spatial = spatial,
+                equalizer = equalizer,
+                transition = transition,
+                loudness = loudness,
+                karaoke = karaoke,
+                onAudibleBlock = { block, sr ->
+                    if (transition === activeFilter && ::musicHaptics.isInitialized && musicHaptics.enabled && player?.isPlaying == true) {
+                        if (sr > 0 && sr != musicHapticsSampleRate) {
+                            musicHapticsSampleRate = sr
+                            musicHaptics.configure(sr)
+                        }
+                        musicHaptics.observe(block)
+                    }
+                },
+            )
             val precision = PrecisionAudioSink(
                 delegate = defaultSink,
                 dspChain = dspChain,
@@ -8725,6 +8743,21 @@ class PlaybackService : MediaLibraryService() {
         }
         scope.launch {
             AppSettings.spatialAudio.collect { applySpatialAudioEnabled() }
+        }
+        scope.launch {
+            combine(
+                AppSettings.musicHapticsEnabled,
+                AppSettings.musicHapticsIntensity,
+                AppSettings.musicHapticsMode,
+            ) { on, intensity, mode -> Triple(on, intensity, mode) }
+                .collect { (on, intensity, mode) ->
+                    if (::musicHaptics.isInitialized) {
+                        musicHaptics.enabled = on
+                        musicHaptics.intensity = intensity
+                        musicHaptics.mode = mode
+                        if (!on) musicHaptics.reset()
+                    }
+                }
         }
         scope.launch {
             AppSettings.loudnessNormalization.collect {
@@ -9339,6 +9372,7 @@ class PlaybackService : MediaLibraryService() {
 
 
     override fun onDestroy() {
+        if (::musicHaptics.isInitialized) musicHaptics.release()
         runCatching { unregisterReceiver(carConnectionReceiver) }
         crossfade?.cancelAutoMixVisual()
         invalidateQueueUndo()

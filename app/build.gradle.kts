@@ -232,7 +232,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    val includeOnnx = providers.gradleProperty("sentinel.includeOnnx").orNull != "false"
     packaging {
+        if (!includeOnnx) {
+            jniLibs {
+                excludes += "**/libonnxruntime.so"
+            }
+        }
         resources {
             // SMBJ's BouncyCastle and jspecify both ship this descriptor.
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"

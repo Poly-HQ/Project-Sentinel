@@ -37,8 +37,8 @@ class DspChain(
     val equalizer: EqualizerProcessor = EqualizerProcessor(),
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
-    /** First: the vocal mask was computed from the track as decoded, before any shaping. */
     val karaoke: KaraokeProcessor = KaraokeProcessor(),
+    val onAudibleBlock: ((AudioBlock, Int) -> Unit)? = null,
 ) : FloatAudioProcessor {
 
     private var currentSampleRate: Int = 0
@@ -98,6 +98,7 @@ class DspChain(
         )
 
         loudness.process(block)
+        onAudibleBlock?.invoke(block, currentSampleRate)
     }
 
     @Suppress("DEPRECATION")

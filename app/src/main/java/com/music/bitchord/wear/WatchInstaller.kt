@@ -87,6 +87,8 @@ object WatchInstaller {
 
     private fun bundledHash(context: Context): String? = cachedHash ?: runCatching {
         context.assets.open(SHA_ASSET).bufferedReader().use { it.readText().trim() }
+    }.getOrElse {
+        File(context.filesDir, SHA_ASSET).takeIf { it.isFile }?.readText()?.trim()
     }.getOrNull()?.also { cachedHash = it }
 
     // ---- What is on the watches ----
@@ -230,7 +232,12 @@ object WatchInstaller {
         val stamp = File(target.parentFile, "SentinelWear.sha256")
         if (target.exists() && stamp.exists() && stamp.readText() == hash) return target
         target.parentFile?.mkdirs()
-        app.assets.open(APK_ASSET).use { input -> target.outputStream().use { input.copyTo(it) } }
+        val downloaded = File(app.filesDir, APK_ASSET)
+        if (downloaded.isFile) {
+            downloaded.copyTo(target, overwrite = true)
+        } else {
+            app.assets.open(APK_ASSET).use { input -> target.outputStream().use { input.copyTo(it) } }
+        }
         stamp.writeText(hash.orEmpty())
         return target
     }

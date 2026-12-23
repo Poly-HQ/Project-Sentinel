@@ -2,6 +2,15 @@ name: Android Release APK
 
 on:
   workflow_dispatch:
+    inputs:
+      build_tv_and_wear:
+        description: 'Also build TV & Wear OS signed APKs'
+        type: boolean
+        default: false
+      all_abis:
+        description: 'Build all ABIs + universal APK (slower)'
+        type: boolean
+        default: false
 
 jobs:
   build-prod-release:
@@ -37,24 +46,56 @@ jobs:
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
 
-    - name: Build Signed Prod Release APK
-      run: ./gradlew assembleProdRelease --build-cache
+    - name: Build Signed Prod Full APK (SF Pro + Automix/Karaoke ONNX)
+      run: |
+        ABI_FLAG=""
+        if [ "${{ inputs.all_abis }}" != "true" ]; then
+          ABI_FLAG="-Psentinel.abis=arm64-v8a"
+        fi
+        ./gradlew :app:assembleProdRelease --build-cache -Pbitchord.bundleWear=false $ABI_FLAG
+        mkdir -p dist/full
+        cp app/build/outputs/apk/prod/release/*.apk dist/full/
 
-    - name: Upload APK Artifact
+    - name: Build Signed Prod Lite APK (SF Pro, no ONNX)
+      run: |
+        ABI_FLAG=""
+        if [ "${{ inputs.all_abis }}" != "true" ]; then
+          ABI_FLAG="-Psentinel.abis=arm64-v8a"
+        fi
+        ./gradlew :app:assembleProdRelease --build-cache -Pbitchord.bundleWear=false -Psentinel.includeOnnx=false $ABI_FLAG
+        mkdir -p dist/lite
+        for f in app/build/outputs/apk/prod/release/*.apk; do
+          base=$(basename "$f")
+          cp "$f" "dist/lite/${base/Sentinel-/Sentinel-lite-}"
+        done
+
+    - name: Build TV & Wear OS Signed APKs
+      if: ${{ inputs.build_tv_and_wear }}
+      run: |
+        ./gradlew :tv:assembleProdRelease :wearos:assembleProdRelease --build-cache
+
+    - name: Upload Prod Full APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: sentinel-prod-release-signed
-        path: app/build/outputs/apk/prod/release/*.apk
+        name: sentinel-prod-full-release-signed
+        path: dist/full/*.apk
+
+    - name: Upload Prod Lite APK Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: sentinel-prod-lite-release-signed
+        path: dist/lite/*.apk
 
     - name: Upload Wear OS APK Artifact
+      if: ${{ inputs.build_tv_and_wear }}
       uses: actions/upload-artifact@v4
       with:
         name: sentinel-wear-prod-release-signed
         path: wearos/build/outputs/apk/prod/release/*.apk
 
     - name: Upload Android TV APK Artifact
+      if: ${{ inputs.build_tv_and_wear }}
       uses: actions/upload-artifact@v4
       with:
         name: sentinel-tv-prod-release-signed
         path: tv/build/outputs/apk/prod/release/*.apk
-        if-no-files-found: error
