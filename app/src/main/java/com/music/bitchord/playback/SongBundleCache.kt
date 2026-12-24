@@ -208,7 +208,8 @@ object SongBundleCache {
                     val thumbFile = dirFor(id, create = true)?.let { File(it, THUMB_FILE) }
                     if (thumbFile != null && (!thumbFile.exists() || thumbFile.length() == 0L)) {
                         runCatching {
-                            val req = Request.Builder().url(thumbUrl.artworkAt(CARD_ART_PX)).build()
+                            val artUrl = thumbUrl.artworkAt(CARD_ART_PX) ?: thumbUrl
+                            val req = Request.Builder().url(artUrl).build()
                             Http.client.newCall(req).execute().use { resp ->
                                 if (resp.isSuccessful) {
                                     resp.body?.bytes()?.takeIf { it.isNotEmpty() }?.let { bytes ->
