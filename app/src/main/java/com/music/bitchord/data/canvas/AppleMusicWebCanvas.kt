@@ -19,12 +19,19 @@ object AppleMusicWebCanvas {
     private val editionSuffixRegex = Regex("""\b(?:deluxe|remastered|expanded|explicit|single|ep|anniversary|edition|version)\b""", RegexOption.IGNORE_CASE)
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
-        val term = buildString {
-            append(splitArtists(artist).firstOrNull() ?: artist)
-            append(' ')
-            append(title)
-            if (!album.isNullOrBlank()) append(' ').append(album)
+        val primaryArtist = splitArtists(artist).firstOrNull() ?: artist
+        val coreTitle = title.stripTitleNoiseForMatch()
+        val terms = buildList {
+            if (!album.isNullOrBlank()) add("$primaryArtist $title $album")
+            add("$primaryArtist $coreTitle")
+        }.distinct()
+        for (term in terms) {
+            searchItunes(term, title, artist)?.let { return it }
         }
+        return searchAppleMusicHtml(terms.first(), album?.takeIf { it.isNotBlank() } ?: coreTitle, artist, title)
+    }
+
+    private fun searchItunes(term: String, title: String, artist: String): CanvasArtwork? {
         val url = "https://itunes.apple.com/search".toHttpUrl().newBuilder()
             .addQueryParameter("term", term)
             .addQueryParameter("entity", "song")
@@ -35,8 +42,6 @@ object AppleMusicWebCanvas {
         val body = canvasGet(url, mapOf("User-Agent" to CANVAS_UA)) ?: return null
         val results = runCatching { json.parseToJsonElement(body).jsonObject["results"]?.jsonArray }
             .getOrNull() ?: return null
-        val wantTitle = title.normalizeForMatch()
-        val primaryArtist = splitArtists(artist).firstOrNull() ?: return null
         val checkedAlbums = HashSet<String>()
         for (item in results) {
             val obj = item as? JsonObject ?: continue
@@ -45,15 +50,11 @@ object AppleMusicWebCanvas {
             val hitAlbum = obj["collectionName"]?.jsonPrimitive?.contentOrNull
             val albumUrl = obj["collectionViewUrl"]?.jsonPrimitive?.contentOrNull?.substringBefore('?') ?: continue
             if (!checkedAlbums.add(albumUrl)) continue
-            val titleMatch = hitTitle.normalizeForMatch() == wantTitle ||
-                hitTitle.normalizeForMatch().contains(wantTitle) ||
-                wantTitle.contains(hitTitle.normalizeForMatch())
-            val artistMatch = splitArtists(hitArtist).any { it == primaryArtist }
-            if (!titleMatch || !artistMatch) continue
+            if (!titlesMatch(hitTitle, title) || !artistsMatch(hitArtist, artist)) continue
             extractFromAlbumPage(albumUrl, hitTitle, hitArtist, hitAlbum)?.let { return it }
-            if (checkedAlbums.size >= 2) break
+            if (checkedAlbums.size >= 3) break
         }
-        return searchAppleMusicHtml(term, album?.takeIf { it.isNotBlank() } ?: title, artist, title)
+        return null
     }
 
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
@@ -120,7 +121,6 @@ object AppleMusicWebCanvas {
         }
         val albumUrl = exactMatch ?: editionFallback ?: return null
         return extractFromAlbumPage(albumUrl, title, artist, wantAlbum)
-            ?: M8tecAppleCanvas.fetchByAppleUrl(albumUrl, title = title, artist = artist, album = wantAlbum)
     }
 
     private fun extractFromAlbumPage(
@@ -129,26 +129,31 @@ object AppleMusicWebCanvas {
         artist: String,
         album: String?,
     ): CanvasArtwork? {
-        val html = canvasGet(albumUrl, mapOf("User-Agent" to CANVAS_UA)) ?: return null
-        extractFromSerializedJson(html, title, artist, album)?.let { return it }
-        val ambientUrl = ambientTagRegex.find(html)?.groupValues?.getOrNull(1)
-        if (!ambientUrl.isNullOrBlank()) {
-            return CanvasArtwork(
-                url = ambientUrl,
-                title = title,
-                artist = artist,
-                album = album,
-                source = CanvasSource.APPLE,
-            )
+        val html = canvasGet(albumUrl, mapOf("User-Agent" to CANVAS_UA))
+        if (html != null) {
+            extractFromSerializedJson(html, title, artist, album)?.let { return it }
+            val ambientUrl = ambientTagRegex.find(html)?.groupValues?.getOrNull(1)
+            if (!ambientUrl.isNullOrBlank()) {
+                return CanvasArtwork(
+                    url = ambientUrl,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    source = CanvasSource.APPLE,
+                )
+            }
+            val mvod = mvodRegex.find(html)?.value
+            if (!mvod.isNullOrBlank()) {
+                return CanvasArtwork(
+                    url = mvod,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    source = CanvasSource.APPLE,
+                )
+            }
         }
-        val mvod = mvodRegex.find(html)?.value ?: return null
-        return CanvasArtwork(
-            url = mvod,
-            title = title,
-            artist = artist,
-            album = album,
-            source = CanvasSource.APPLE,
-        )
+        return M8tecAppleCanvas.fetchByAppleUrl(albumUrl, title = title, artist = artist, album = album)
     }
 
     private fun extractFromSerializedJson(

@@ -18,7 +18,16 @@ object BoiduArtworkCanvas {
         if (!album.isNullOrBlank()) {
             builder.addQueryParameter("al", album)
         }
-        return fetch(builder.build().toString(), fallbackTitle = title, fallbackArtist = artist, fallbackAlbum = album)
+        fetch(builder.build().toString(), fallbackTitle = title, fallbackArtist = artist, fallbackAlbum = album)
+            ?.let { return it }
+        val coreTitle = title.stripTitleNoiseForMatch()
+        val primaryArtist = splitArtists(artist).firstOrNull()?.takeIf { it.isNotBlank() } ?: artist
+        val retryUrl = ENDPOINT.toHttpUrl().newBuilder()
+            .addQueryParameter("s", coreTitle)
+            .addQueryParameter("a", primaryArtist)
+            .build()
+            .toString()
+        return fetch(retryUrl, fallbackTitle = coreTitle, fallbackArtist = artist, fallbackAlbum = album)
     }
 
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
@@ -38,20 +47,24 @@ object BoiduArtworkCanvas {
     ): CanvasArtwork? {
         val body = canvasGet(url, mapOf("User-Agent" to CANVAS_UA)) ?: return null
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-        val square = obj["videoUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: obj["animated"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val tall = obj["videoUrlVertical"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: obj["animatedVertical"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        val primary = square ?: tall ?: return null
-        val fallback = if (primary == square) tall else square
+        val squareHls = obj["animated"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val squareMp4 = obj["videoUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val tallHls = obj["animatedVertical"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val tallMp4 = obj["videoUrlVertical"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val primary = squareHls ?: squareMp4 ?: tallHls ?: tallMp4 ?: return null
+        val fallback = listOfNotNull(squareHls, squareMp4, tallHls, tallMp4).firstOrNull { it != primary }
+        val portrait = tallHls ?: tallMp4
+        val gotArtist = obj["artist"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("Various Artists", ignoreCase = true) }
+            ?: fallbackArtist
         return CanvasArtwork(
             url = primary,
             fallbackUrl = fallback,
             title = obj["name"]?.jsonPrimitive?.contentOrNull ?: fallbackTitle,
-            artist = obj["artist"]?.jsonPrimitive?.contentOrNull ?: fallbackArtist,
+            artist = gotArtist,
             album = obj["album"]?.jsonPrimitive?.contentOrNull ?: fallbackAlbum,
             source = CanvasSource.APPLE,
-            portraitUrl = tall,
+            portraitUrl = portrait,
         )
     }
 }

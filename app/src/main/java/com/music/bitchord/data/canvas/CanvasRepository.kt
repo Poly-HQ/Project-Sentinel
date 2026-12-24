@@ -43,7 +43,7 @@ object CanvasRepository {
 
     private const val TAG = "CanvasRepository"
     private const val CACHE_SIZE = 160
-    private const val PROVIDER_TIMEOUT_MS = 4_500L
+    private const val PROVIDER_TIMEOUT_MS = 9_000L
 
     /**
      * A settled answer for one track or release.
@@ -100,22 +100,22 @@ object CanvasRepository {
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.search(title, artist, album) },
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { BoiduArtworkCanvas.search(title, artist, album) },
                     { M8tecAppleCanvas.search(title, artist, album) },
                     { AppleMusicWebCanvas.search(title, artist, album) },
-                    { BoiduArtworkCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
+                    { TidalCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             } else {
                 raceInPriority(
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { BoiduArtworkCanvas.search(title, artist, album) },
                     { M8tecAppleCanvas.search(title, artist, album) },
                     { AppleMusicWebCanvas.search(title, artist, album) },
-                    { BoiduArtworkCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.search(title, artist, album) },
+                    { TidalCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             }
         }
@@ -205,22 +205,22 @@ object CanvasRepository {
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.searchAlbum(name, credit) },
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
                     { M8tecAppleCanvas.searchAlbum(name, credit) },
                     { AppleMusicWebCanvas.searchAlbum(name, credit) },
-                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
-                    { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
+                    { TidalCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             } else {
                 raceInPriority(
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
                     { M8tecAppleCanvas.searchAlbum(name, credit) },
                     { AppleMusicWebCanvas.searchAlbum(name, credit) },
-                    { BoiduArtworkCanvas.searchAlbum(name, credit) },
-                    { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.searchAlbum(name, credit) },
+                    { TidalCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             }
         }
@@ -313,10 +313,13 @@ object CanvasRepository {
      * before either. Same treatment as the lyrics lookup gives it.
      */
     private fun String.cleaned(): String = replace(NOISE, " ")
+        .replace(TOPIC_SUFFIX, "")
         .substringBefore(" | ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .ifBlank { this }
+
+    private val TOPIC_SUFFIX = Regex("""\s*-\s*topic$""", RegexOption.IGNORE_CASE)
 
     private val NOISE = Regex(
         """\((?:from|official|lyrical|video|audio)[^)]*\)|\[[^]]*]|""" +

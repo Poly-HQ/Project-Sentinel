@@ -47,6 +47,7 @@ object AppleMusicCanvas {
         val bearer = token() ?: return null
         val stores = if (storefront == "us") listOf("us") else listOf(storefront, "us")
         val primaryArtist = splitArtists(artist).firstOrNull() ?: artist
+        val coreTitle = title.stripTitleNoiseForMatch()
         val queries = buildList {
             add(
                 buildString {
@@ -58,7 +59,8 @@ object AppleMusicCanvas {
                 },
             )
             if (!album.isNullOrBlank()) add("$primaryArtist $title")
-        }
+            add("$primaryArtist $coreTitle")
+        }.distinct()
         for (store in stores) {
             for (term in queries) {
                 searchInStore(store, term, title, artist, album, bearer)?.let { return it }
@@ -121,7 +123,7 @@ object AppleMusicCanvas {
             }
 
             val albumId = albumId(song) ?: continue
-            fetchAlbum(albumId, bearer, songName, songArtist)?.let { return it }
+            fetchAlbum(store, albumId, bearer, songName, songArtist)?.let { return it }
         }
         return null
     }
@@ -231,19 +233,19 @@ object AppleMusicCanvas {
 
         var score = if (exactAll) 10 else 6
 
-        val wantTitle = title.normalizeForMatch()
-        val hitTitle = hitName.normalizeForMatch()
+        val wantTitle = title.coreTitleForMatch()
+        val hitTitle = hitName.coreTitleForMatch()
+        val wantCompact = wantTitle.replace(" ", "")
+        val hitCompact = hitTitle.replace(" ", "")
         score += when {
-            hitTitle == wantTitle -> 15
+            hitTitle == wantTitle || (wantCompact.length >= 4 && hitCompact == wantCompact) -> 15
             hitTitle.contains(wantTitle) || wantTitle.contains(hitTitle) -> 7
-            // Same artist, different song. Apple returns these freely and
-            // they are exactly the mismatch that has to be kept out.
             else -> -10
         }
 
         if (!album.isNullOrBlank() && hitAlbum.isNotBlank()) {
-            val wantAlbum = album.normalizeForMatch()
-            val gotAlbum = hitAlbum.normalizeForMatch()
+            val wantAlbum = album.coreTitleForMatch()
+            val gotAlbum = hitAlbum.coreTitleForMatch()
             score += when {
                 gotAlbum == wantAlbum -> 20
                 gotAlbum.contains(wantAlbum) || wantAlbum.contains(gotAlbum) -> 10
@@ -300,12 +302,13 @@ object AppleMusicCanvas {
     }
 
     private fun fetchAlbum(
+        store: String,
         albumId: String,
         bearer: String,
         songTitle: String?,
         songArtist: String?,
     ): CanvasArtwork? {
-        val url = "$AMP/$storefront/albums/$albumId".toHttpUrl().newBuilder()
+        val url = "$AMP/$store/albums/$albumId".toHttpUrl().newBuilder()
             .addQueryParameter("extend", "editorialVideo")
             .build()
             .toString()

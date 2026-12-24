@@ -28,23 +28,33 @@ object SpotifyPublicCanvas {
         val (token, clientId) = SpotifyToken.anonymousToken() ?: return null
         val clientToken = SpotifyToken.anonymousClientToken(clientId) ?: return null
         val primaryArtist = splitArtists(artist).firstOrNull() ?: artist
-        val query = listOfNotNull(title, primaryArtist).joinToString(" ")
-        val hits = searchTracks(query, token, clientToken)
-        val wantTitle = title.normalizeForMatch()
-        val match = hits.firstOrNull { hit ->
-            val hitTitle = hit.title.normalizeForMatch()
-            val titleOk = hitTitle == wantTitle || hitTitle.contains(wantTitle) || wantTitle.contains(hitTitle)
-            val artistOk = splitArtists(hit.artist).any { it == primaryArtist.normalizeForMatch() }
-            titleOk && artistOk
-        } ?: return null
-        val mp4Url = fetchCanvasMp4(match.id) ?: return null
-        return CanvasArtwork(
-            url = mp4Url,
-            title = match.title,
-            artist = match.artist,
-            album = match.album ?: album,
-            source = CanvasSource.SPOTIFY,
-        )
+        val coreTitle = title.stripTitleNoiseForMatch()
+        val queries = buildList {
+            add("$title $primaryArtist")
+            if (coreTitle != title) add("$coreTitle $primaryArtist")
+        }.distinct()
+        val checkedIds = HashSet<String>()
+        var attempts = 0
+        for (query in queries) {
+            val hits = searchTracks(query, token, clientToken)
+            for (hit in hits) {
+                if (!checkedIds.add(hit.id)) continue
+                if (!titlesMatch(hit.title, title) || !artistsMatch(hit.artist, artist)) continue
+                val mp4Url = fetchCanvasMp4(hit.id)
+                attempts++
+                if (mp4Url != null) {
+                    return CanvasArtwork(
+                        url = mp4Url,
+                        title = hit.title,
+                        artist = hit.artist,
+                        album = hit.album ?: album,
+                        source = CanvasSource.SPOTIFY,
+                    )
+                }
+                if (attempts >= 3) return null
+            }
+        }
+        return null
     }
 
     suspend fun searchAlbum(album: String, artist: String): CanvasArtwork? {
@@ -53,28 +63,36 @@ object SpotifyPublicCanvas {
         val clientToken = SpotifyToken.anonymousClientToken(clientId) ?: return null
         val primaryArtist = splitArtists(artist).firstOrNull() ?: artist
         val hits = searchTracks("$album $primaryArtist", token, clientToken)
-        val wantAlbum = album.normalizeForMatch()
-        val match = hits.firstOrNull { hit ->
-            val hitAlbum = hit.album?.normalizeForMatch().orEmpty()
+        val wantAlbum = album.coreTitleForMatch()
+        val checkedIds = HashSet<String>()
+        var attempts = 0
+        for (hit in hits) {
+            if (!checkedIds.add(hit.id)) continue
+            val hitAlbum = hit.album?.coreTitleForMatch().orEmpty()
             val albumOk = hitAlbum.isNotBlank() && (hitAlbum == wantAlbum || hitAlbum.contains(wantAlbum))
-            val artistOk = splitArtists(hit.artist).any { it == primaryArtist.normalizeForMatch() }
-            albumOk && artistOk
-        } ?: return null
-        val mp4Url = fetchCanvasMp4(match.id) ?: return null
-        return CanvasArtwork(
-            url = mp4Url,
-            title = match.album ?: album,
-            artist = match.artist,
-            album = match.album ?: album,
-            source = CanvasSource.SPOTIFY,
-        )
+            val artistOk = artistsMatch(hit.artist, artist)
+            if (!albumOk || !artistOk) continue
+            val mp4Url = fetchCanvasMp4(hit.id)
+            attempts++
+            if (mp4Url != null) {
+                return CanvasArtwork(
+                    url = mp4Url,
+                    title = hit.album ?: album,
+                    artist = hit.artist,
+                    album = hit.album ?: album,
+                    source = CanvasSource.SPOTIFY,
+                )
+            }
+            if (attempts >= 3) return null
+        }
+        return null
     }
 
     private fun searchTracks(query: String, token: String, clientToken: String): List<TrackHit> {
         val variables = buildJsonObject {
             put("searchTerm", query)
             put("offset", 0)
-            put("limit", 5)
+            put("limit", 10)
             put("numberOfTopResults", 5)
             put("includeAudiobooks", false)
             put("includePreReleases", false)

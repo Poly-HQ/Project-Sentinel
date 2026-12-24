@@ -49,20 +49,80 @@ data class CanvasArtwork(
      * for most of a session.
      */
     fun matches(wantTitle: String, wantArtist: String, wantAlbum: String?): Boolean {
-        val titleOk = title == null || wantTitle.isBlank() ||
-            title.normalizeForMatch() == wantTitle.normalizeForMatch()
-
-        val titleArtists = splitArtists(wantArtist)
-        val ourArtists = splitArtists(artist.orEmpty())
-        val artistOk = artist == null || wantArtist.isBlank() ||
-            (titleArtists.isNotEmpty() && ourArtists.isNotEmpty() &&
-                titleArtists.all { want -> ourArtists.any { it == want } })
-
-        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() ||
-            album.normalizeForMatch() == wantAlbum.normalizeForMatch()
-
+        val titleOk = title == null || wantTitle.isBlank() || titlesMatch(title, wantTitle)
+        val artistOk = artist == null || wantArtist.isBlank() || artistsMatch(artist, wantArtist)
+        val albumOk = album.isNullOrBlank() || wantAlbum.isNullOrBlank() || albumsMatch(album, wantAlbum, wantTitle)
         return titleOk && artistOk && albumOk
     }
+}
+
+private val TITLE_NOISE_REGEX = Regex(
+    """\((?:feat|ft|featuring|with|from|official|lyrical|video|audio|deluxe|expanded|explicit|clean|bonus|cinematic|remastered|anniversary|edition|version)[^)]*\)|\[(?:feat|ft|featuring|with|from|official|deluxe|explicit|clean|bonus|remastered)[^\]]*\]|(?:\s*[-–—]\s*(?:single|ep|deluxe(?:\s+edition)?|explicit|clean|remastered(?:\s+\d{4})?))$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val TOPIC_SUFFIX_REGEX = Regex("""\s*-\s*topic$""", RegexOption.IGNORE_CASE)
+
+private val IGNORED_ARTISTS = setOf("various artists", "soundtrack")
+
+fun String.stripTitleNoiseForMatch(): String {
+    var current = this
+    repeat(3) {
+        val next = current.replace(TITLE_NOISE_REGEX, " ").replace(Regex("\\s+"), " ").trim()
+        if (next == current) return@repeat
+        current = next
+    }
+    return current.ifBlank { this }
+}
+
+fun String.coreTitleForMatch(): String =
+    stripTitleNoiseForMatch().normalizeForMatch().ifBlank { normalizeForMatch() }
+
+fun String.compactForMatch(): String =
+    coreTitleForMatch().replace(" ", "")
+
+fun titlesMatch(got: String, want: String): Boolean {
+    val gotFull = got.normalizeForMatch()
+    val wantFull = want.normalizeForMatch()
+    if (gotFull.isBlank() || wantFull.isBlank()) return true
+    if (gotFull == wantFull) return true
+    val gotCore = got.coreTitleForMatch()
+    val wantCore = want.coreTitleForMatch()
+    if (gotCore == wantCore) return true
+    val gotCompact = gotCore.replace(" ", "")
+    val wantCompact = wantCore.replace(" ", "")
+    return wantCompact.length >= 4 && gotCompact == wantCompact
+}
+
+fun artistsMatch(got: String, want: String): Boolean {
+    val gotArtists = splitArtists(got.replace(TOPIC_SUFFIX_REGEX, "")).filter { it !in IGNORED_ARTISTS }
+    val wantArtists = splitArtists(want.replace(TOPIC_SUFFIX_REGEX, "")).filter { it !in IGNORED_ARTISTS }
+    if (wantArtists.isEmpty() || gotArtists.isEmpty()) return false
+    if (wantArtists.all { w -> gotArtists.any { it == w } }) return true
+    if (gotArtists.any { it == wantArtists.first() }) return true
+    if (wantArtists.any { it == gotArtists.first() }) return true
+    val wantPrimary = wantArtists.first().replace(" ", "")
+    val gotPrimary = gotArtists.first().replace(" ", "")
+    return wantPrimary.length >= 4 && wantPrimary == gotPrimary
+}
+
+fun albumsMatch(got: String, want: String, wantTitle: String): Boolean {
+    val gotCore = got.coreTitleForMatch()
+    val wantCore = want.coreTitleForMatch()
+    if (gotCore.isBlank() || wantCore.isBlank()) return true
+    if (gotCore == wantCore) return true
+    val gotCompact = gotCore.replace(" ", "")
+    val wantCompact = wantCore.replace(" ", "")
+    if (gotCompact == wantCompact) return true
+    if (gotCore.contains(wantCore) || wantCore.contains(gotCore)) return true
+    if (wantTitle.isNotBlank()) {
+        val titleCore = wantTitle.coreTitleForMatch()
+        val titleCompact = titleCore.replace(" ", "")
+        if (gotCore == titleCore || wantCore == titleCore || gotCompact == titleCompact || wantCompact == titleCompact) {
+            return true
+        }
+    }
+    return false
 }
 
 /**

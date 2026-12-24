@@ -13,14 +13,23 @@ object M8tecAppleCanvas {
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
         val primaryArtist = splitArtists(artist).firstOrNull()?.takeIf { it.isNotBlank() } ?: artist
-        val targetAlbum = album?.takeIf { it.isNotBlank() } ?: title
-        val url = "$BASE_URL/search".toHttpUrl().newBuilder()
-            .addQueryParameter("artist", primaryArtist)
-            .addQueryParameter("album", targetAlbum)
-            .addQueryParameter("title", title)
-            .build()
-            .toString()
-        return fetch(url, fallbackTitle = null, fallbackArtist = artist, fallbackAlbum = targetAlbum)
+        val coreTitle = title.stripTitleNoiseForMatch()
+        val targetAlbum = album?.takeIf { it.isNotBlank() } ?: coreTitle
+        val candidates = buildList {
+            add(targetAlbum)
+            if (!album.isNullOrBlank()) add(coreTitle)
+        }.distinct()
+        for (candidateAlbum in candidates) {
+            val url = "$BASE_URL/search".toHttpUrl().newBuilder()
+                .addQueryParameter("artist", primaryArtist)
+                .addQueryParameter("album", candidateAlbum)
+                .addQueryParameter("title", title)
+                .build()
+                .toString()
+            fetch(url, fallbackTitle = null, fallbackArtist = artist, fallbackAlbum = candidateAlbum)
+                ?.let { return it }
+        }
+        return null
     }
 
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
@@ -58,11 +67,14 @@ object M8tecAppleCanvas {
         val tall = obj["url_tall"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "NONE" }
         val primary = square ?: tall ?: return null
         val fallback = if (primary == square) tall else square
+        val gotArtist = obj["artist"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("Various Artists", ignoreCase = true) }
+            ?: fallbackArtist
         return CanvasArtwork(
             url = primary,
             fallbackUrl = fallback,
             title = fallbackTitle,
-            artist = obj["artist"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: fallbackArtist,
+            artist = gotArtist,
             album = obj["album"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: fallbackAlbum,
             source = CanvasSource.APPLE,
             portraitUrl = tall,
