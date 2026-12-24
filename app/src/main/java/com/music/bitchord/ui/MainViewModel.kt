@@ -486,8 +486,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     embeddedPlain = embedded
                 }
             }
+            val diskCached = withContext(Dispatchers.IO) {
+                com.music.bitchord.playback.SongBundleCache.readLyrics(videoId)
+            }
+            if (diskCached != null &&
+                diskCached.source in sources &&
+                (embeddedPlain == null || EmbeddedLyrics.isSynced(diskCached.lines))
+            ) {
+                lyricsProviderResults[diskCached.source] = diskCached
+                _lyricsProviderStates.value = _lyricsProviderStates.value.toMutableMap().apply {
+                    put(diskCached.source, LyricsProviderState.FOUND)
+                }
+                showLyricsResult(diskCached)
+                return@launch
+            }
             if (durationMs <= 0L) {
-                // Duration arrives a beat after the track does; wait for it.
                 lyricsFor = null
                 return@launch
             }
@@ -501,8 +514,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onSourceCancelled = { source -> providerCancelled(generation, source) },
             )
             val picked = selectedLyricsSource?.let(lyricsProviderResults::get)
-            // The file's own words beat a stranger's untimed copy; only timing,
-            // or a provider the listener picked by hand, displaces them.
             val selected = picked
                 ?: found?.takeIf { embeddedPlain == null || EmbeddedLyrics.isSynced(it.lines) }
             if (selected == null && embeddedPlain != null) {
@@ -511,6 +522,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 _lyrics.value = selected?.lines
                 _lyricsSource.value = selected?.source
+                if (selected != null) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        com.music.bitchord.playback.SongBundleCache.writeLyrics(videoId, selected)
+                    }
+                }
             }
             _lyricsChecked.value = true
         }
@@ -605,6 +621,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _lyrics.value = result.lines
         _lyricsSource.value = result.source
         _lyricsChecked.value = true
+        currentLyricsRequest?.videoId?.let { id ->
+            viewModelScope.launch(Dispatchers.IO) {
+                com.music.bitchord.playback.SongBundleCache.writeLyrics(id, result)
+            }
+        }
     }
 
     private val _account = MutableStateFlow<Account?>(null)

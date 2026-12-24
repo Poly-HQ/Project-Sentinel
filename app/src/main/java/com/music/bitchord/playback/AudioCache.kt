@@ -223,6 +223,7 @@ object AudioCache {
      */
     fun init(context: Context) {
         appContext = context.applicationContext
+        SongBundleCache.init(context)
         evictor.maxBytes = AppSettings.audioCacheLimitBytes.value
         val dir = File(context.noBackupFilesDir, CACHE_DIR_NAME)
         val databaseProvider = StandaloneDatabaseProvider(context)
@@ -301,6 +302,7 @@ object AudioCache {
         analysisHeadsInFlight.clear()
         analysisHeadWant.clear()
         renditionKeys.clear()
+        SongBundleCache.clear()
         scope.launch {
             cache.keys.toList().forEach { runCatching { cache.removeResource(it) } }
             _contentsChanged.value++
@@ -792,6 +794,9 @@ object AudioCache {
                     describe(mutations, song, spec.uri)
                 },
             )
+            if (played && song != null) {
+                SongBundleCache.warmForCachedSong(song)
+            }
         }.onFailure {
             TrackLog.d(TAG, "could not tag cache entry $key: ${it.message}", about = mediaId)
         }
@@ -878,20 +883,24 @@ object AudioCache {
             val origin = entries.maxBy { it.bytes }.origin
             val complete = entries.any { it.complete }
             val noted = notedSongs[mediaId]
-            val art = field(META_ART) ?: noted?.thumbnailUrl
+            val bundle = SongBundleCache.readMeta(mediaId)
+            val art = field(META_ART) ?: bundle?.thumbnailUrl ?: noted?.thumbnailUrl
+                ?: SongBundleCache.localThumbUri(mediaId)
                 ?: mediaId.takeIf { SourceRegistry.parseTrackKey(it) == null }
                     ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
             CachedSong(
                 song = Song(
                     videoId = mediaId,
-                    title = field(META_TITLE) ?: noted?.title?.takeIf(String::isNotBlank) ?: mediaId,
-                    artist = field(META_ARTIST) ?: noted?.artist.orEmpty(),
+                    title = field(META_TITLE) ?: bundle?.title?.takeIf(String::isNotBlank) ?: noted?.title?.takeIf(String::isNotBlank) ?: mediaId,
+                    artist = field(META_ARTIST) ?: bundle?.artist?.takeIf(String::isNotBlank) ?: noted?.artist.orEmpty(),
                     thumbnailUrl = art,
-                    durationText = field(META_DURATION) ?: noted?.durationText,
-                    albumName = field(META_ALBUM) ?: noted?.albumName,
-                    // The row's second line: where the copy came from, what
-                    // it costs on disk, and — when only part of it is there —
-                    // that it will need a connection to play to the end.
+                    durationText = field(META_DURATION) ?: bundle?.durationText ?: noted?.durationText,
+                    artistId = bundle?.artistId ?: noted?.artistId,
+                    artists = bundle?.artists?.takeIf { it.isNotEmpty() } ?: noted?.artists.orEmpty(),
+                    albumId = bundle?.albumId ?: noted?.albumId,
+                    albumName = field(META_ALBUM) ?: bundle?.albumName ?: noted?.albumName,
+                    isVideo = bundle?.isVideo ?: noted?.isVideo ?: false,
+                    isExplicit = bundle?.isExplicit ?: noted?.isExplicit,
                     downloadFormat = listOfNotNull(
                         origin.label,
                         formatBytes(bytes),
@@ -947,6 +956,7 @@ object AudioCache {
         analysisHeadsInFlight.remove(mediaId)
         analysisHeadWant.remove(mediaId)
         renditionKeys.remove(mediaId)
+        SongBundleCache.remove(mediaId)
         var removed = 0
         keysOf(mediaId).forEach { key ->
             runCatching { cache.removeResource(key) }
