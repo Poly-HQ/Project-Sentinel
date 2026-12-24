@@ -15,6 +15,8 @@ object AppleMusicWebCanvas {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val mvodRegex = Regex("""https://mvod\.itunes\.apple\.com/[^"'\\<\s]+\.m3u8""")
     private val ambientTagRegex = Regex("""<amp-ambient-video[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val appleAlbumLinkRegex = Regex("""href="(https://music\.apple\.com/[a-z]{2}/album/([^/"?]+)/\d+)"""", RegexOption.IGNORE_CASE)
+    private val editionSuffixRegex = Regex("""\b(?:deluxe|remastered|expanded|explicit|single|ep|anniversary|edition|version)\b""", RegexOption.IGNORE_CASE)
 
     fun search(title: String, artist: String, album: String?): CanvasArtwork? {
         val term = buildString {
@@ -51,7 +53,7 @@ object AppleMusicWebCanvas {
             extractFromAlbumPage(albumUrl, hitTitle, hitArtist, hitAlbum)?.let { return it }
             if (checkedAlbums.size >= 2) break
         }
-        return null
+        return searchAppleMusicHtml(term, album?.takeIf { it.isNotBlank() } ?: title, artist, title)
     }
 
     fun searchAlbum(album: String, artist: String): CanvasArtwork? {
@@ -77,7 +79,48 @@ object AppleMusicWebCanvas {
             extractFromAlbumPage(albumUrl, hitAlbum, hitArtist, hitAlbum)?.let { return it }
             break
         }
-        return null
+        return searchAppleMusicHtml("$artist $album", album, artist, album)
+    }
+
+    private fun searchAppleMusicHtml(
+        term: String,
+        wantAlbum: String,
+        artist: String,
+        title: String,
+    ): CanvasArtwork? {
+        val url = "https://music.apple.com/us/search".toHttpUrl().newBuilder()
+            .addQueryParameter("term", term)
+            .build()
+            .toString()
+        val html = canvasGet(
+            url,
+            mapOf(
+                "User-Agent" to CANVAS_UA,
+                "Accept-Language" to "en-US,en;q=0.9",
+            ),
+        ) ?: return null
+        val targetBase = wantAlbum.replace(editionSuffixRegex, " ").normalizeForMatch()
+        if (targetBase.isBlank()) return null
+        var editionFallback: String? = null
+        var exactMatch: String? = null
+        for (match in appleAlbumLinkRegex.findAll(html)) {
+            val foundUrl = match.groupValues[1]
+            val slug = runCatching { java.net.URLDecoder.decode(match.groupValues[2], "UTF-8") }
+                .getOrDefault(match.groupValues[2])
+                .replace('-', ' ')
+            val slugNorm = slug.normalizeForMatch()
+            val slugBase = slug.replace(editionSuffixRegex, " ").normalizeForMatch()
+            if (slugNorm == targetBase || slugBase == targetBase) {
+                exactMatch = foundUrl
+                break
+            }
+            if (editionFallback == null && (slugNorm.contains(targetBase) || targetBase.contains(slugBase))) {
+                editionFallback = foundUrl
+            }
+        }
+        val albumUrl = exactMatch ?: editionFallback ?: return null
+        return extractFromAlbumPage(albumUrl, title, artist, wantAlbum)
+            ?: M8tecAppleCanvas.fetchByAppleUrl(albumUrl, title = title, artist = artist, album = wantAlbum)
     }
 
     private fun extractFromAlbumPage(

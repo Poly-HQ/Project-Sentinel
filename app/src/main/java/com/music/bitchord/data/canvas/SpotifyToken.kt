@@ -20,14 +20,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.nio.ByteBuffer
 import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import com.music.bitchord.data.web.QuietWebChromeClient
 
 /**
@@ -57,15 +64,31 @@ object SpotifyToken {
     private const val BRIDGE_NAME = "BitChordSpotifyTokenBridge"
     private const val HARVEST_TIMEOUT_MS = 20_000L
     private const val DEFAULT_TOKEN_LIFETIME_MS = 3_600_000L
+    private const val SECRETS_URL =
+        "https://raw.githubusercontent.com/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json"
+    private const val SECRETS_TTL_MS = 3_600_000L
+    private val FALLBACK_SECRET_DATA = intArrayOf(
+        99, 111, 47, 88, 49, 56, 118, 65, 52, 67, 50, 104, 117, 101, 55, 94, 95, 75, 94, 49, 69, 36, 85, 64, 74, 60,
+    )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val harvestMutex = Mutex()
+    private val anonMutex = Mutex()
 
     @Volatile private var appContext: Context? = null
 
     @Volatile private var cachedAccessToken: String? = null
     @Volatile private var accessTokenExpiresAtMs = 0L
     @Volatile private var cachedClientId: String? = null
+
+    @Volatile private var cachedAnonToken: String? = null
+    @Volatile private var anonTokenExpiresAtMs = 0L
+    @Volatile private var cachedAnonClientId: String? = null
+    @Volatile private var cachedAnonClientToken: String? = null
+    @Volatile private var anonClientTokenExpiresAtMs = 0L
+
+    @Volatile private var cachedTotpSecret: Pair<String, ByteArray>? = null
+    @Volatile private var totpSecretFetchedAtMs = 0L
 
     @Volatile private var cachedSession: SessionInfo? = null
     @Volatile private var cachedClientToken: String? = null
@@ -108,13 +131,11 @@ object SpotifyToken {
             val stillNow = System.currentTimeMillis()
             cachedAccessToken?.let { if (stillNow < accessTokenExpiresAtMs - 30_000) return@withLock it }
 
-            val context = appContext
-            if (context == null) {
-                Log.w(TAG, "SpotifyToken.init was never called; no context for the harvest")
-                return@withLock null
+            val totpHarvested = withContext(Dispatchers.IO) { mintViaTotp(cookie) }
+            val harvested = totpHarvested ?: run {
+                val context = appContext ?: return@run null
+                withContext(Dispatchers.Main) { harvestViaWebView(context, cookie) }
             }
-
-            val harvested = withContext(Dispatchers.Main) { harvestViaWebView(context, cookie) }
             if (harvested == null) {
                 Log.w(TAG, "token harvest failed or timed out")
                 return@withLock null
@@ -127,6 +148,132 @@ object SpotifyToken {
             harvested.token
         }
     }
+
+    suspend fun anonymousToken(): Pair<String, String>? {
+        val now = System.currentTimeMillis()
+        val existingToken = cachedAnonToken
+        val existingClientId = cachedAnonClientId
+        if (existingToken != null && existingClientId != null && now < anonTokenExpiresAtMs - 30_000) {
+            return existingToken to existingClientId
+        }
+        return anonMutex.withLock {
+            val stillNow = System.currentTimeMillis()
+            val t = cachedAnonToken
+            val c = cachedAnonClientId
+            if (t != null && c != null && stillNow < anonTokenExpiresAtMs - 30_000) {
+                return@withLock t to c
+            }
+            val minted = withContext(Dispatchers.IO) { mintViaTotp(null) } ?: return@withLock null
+            val cid = minted.clientId?.takeIf { it.isNotBlank() } ?: return@withLock null
+            cachedAnonToken = minted.token
+            cachedAnonClientId = cid
+            anonTokenExpiresAtMs = minted.expiresAt
+            minted.token to cid
+        }
+    }
+
+    @Synchronized
+    fun anonymousClientToken(clientId: String): String? {
+        val now = System.currentTimeMillis()
+        cachedAnonClientToken?.let { if (now < anonClientTokenExpiresAtMs - 30_000) return it }
+        val minted = requestClientToken(clientId) ?: return null
+        cachedAnonClientToken = minted.first
+        anonClientTokenExpiresAtMs = minted.second
+        return minted.first
+    }
+
+    private fun totpSecret(): Pair<String, ByteArray> {
+        val now = System.currentTimeMillis()
+        cachedTotpSecret?.let { if (now - totpSecretFetchedAtMs < SECRETS_TTL_MS) return it }
+        val fetched = runCatching {
+            val req = Request.Builder()
+                .url(SECRETS_URL)
+                .header("User-Agent", CANVAS_UA)
+                .build()
+            val body = Http.client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            } ?: return@runCatching null
+            val obj = json.parseToJsonElement(body).jsonObject
+            val latestVer = obj.keys.mapNotNull { it.toIntOrNull() }.maxOrNull()?.toString()
+                ?: return@runCatching null
+            val arr = obj[latestVer]?.jsonArray ?: return@runCatching null
+            val data = IntArray(arr.size) { arr[it].jsonPrimitive.intOrNull ?: 0 }
+            latestVer to encodeTotpSecret(data)
+        }.getOrNull()
+        val chosen = fetched ?: ("19" to encodeTotpSecret(FALLBACK_SECRET_DATA))
+        cachedTotpSecret = chosen
+        totpSecretFetchedAtMs = now
+        return chosen
+    }
+
+    private fun encodeTotpSecret(data: IntArray): ByteArray {
+        val mapped = buildString {
+            for (i in data.indices) {
+                append(data[i] xor ((i % 33) + 9))
+            }
+        }
+        return mapped.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun generateTotp(secret: ByteArray, epochSeconds: Long): String {
+        val counter = epochSeconds / 30L
+        val msg = ByteBuffer.allocate(8).putLong(counter).array()
+        val mac = Mac.getInstance("HmacSHA1")
+        mac.init(SecretKeySpec(secret, "HmacSHA1"))
+        val digest = mac.doFinal(msg)
+        val offset = digest[digest.size - 1].toInt() and 0x0F
+        val bin = ((digest[offset].toInt() and 0x7F) shl 24) or
+            ((digest[offset + 1].toInt() and 0xFF) shl 16) or
+            ((digest[offset + 2].toInt() and 0xFF) shl 8) or
+            (digest[offset + 3].toInt() and 0xFF)
+        return "%06d".format(java.util.Locale.ROOT, bin % 1_000_000)
+    }
+
+    private fun serverTimeSeconds(spDcCookie: String?): Long = runCatching {
+        val req = Request.Builder()
+            .url("https://open.spotify.com/api/server-time")
+            .header("User-Agent", CANVAS_UA)
+            .header("Origin", "https://open.spotify.com")
+            .header("Referer", "https://open.spotify.com/")
+            .apply { if (spDcCookie != null) header("Cookie", "sp_dc=$spDcCookie") }
+            .build()
+        val body = Http.client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string() else null
+        } ?: return@runCatching System.currentTimeMillis() / 1000L
+        json.parseToJsonElement(body).jsonObject["serverTime"]?.jsonPrimitive?.longOrNull
+            ?: (System.currentTimeMillis() / 1000L)
+    }.getOrDefault(System.currentTimeMillis() / 1000L)
+
+    private fun mintViaTotp(spDcCookie: String?): HarvestedToken? = runCatching {
+        val (ver, secret) = totpSecret()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val serverSec = serverTimeSeconds(spDcCookie)
+        val productType = if (spDcCookie != null) "mobile-web-player" else "web-player"
+        val url = "https://open.spotify.com/api/token".toHttpUrl().newBuilder()
+            .addQueryParameter("reason", "init")
+            .addQueryParameter("productType", productType)
+            .addQueryParameter("totp", generateTotp(secret, nowSec))
+            .addQueryParameter("totpServer", generateTotp(secret, serverSec))
+            .addQueryParameter("totpVer", ver)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", CANVAS_UA)
+            .header("Origin", "https://open.spotify.com")
+            .header("Referer", "https://open.spotify.com/")
+            .apply { if (spDcCookie != null) header("Cookie", "sp_dc=$spDcCookie") }
+            .build()
+        val body = Http.client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.string() else null
+        } ?: return@runCatching null
+        val obj = json.parseToJsonElement(body).jsonObject
+        val token = obj["accessToken"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: return@runCatching null
+        val expiresAt = obj["accessTokenExpirationTimestampMs"]?.jsonPrimitive?.longOrNull
+            ?: (System.currentTimeMillis() + DEFAULT_TOKEN_LIFETIME_MS)
+        val clientId = obj["clientId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        HarvestedToken(token, expiresAt, clientId)
+    }.getOrNull()
 
     /**
      * Spotify retired the endpoint this used to hit directly with a signed
@@ -297,14 +444,16 @@ object SpotifyToken {
     fun clientToken(): String? {
         val now = System.currentTimeMillis()
         cachedClientToken?.let { if (now < clientTokenExpiresAtMs - 30_000) return it }
+        val clientId = cachedClientId ?: return null
+        val minted = requestClientToken(clientId) ?: return null
+        cachedClientToken = minted.first
+        clientTokenExpiresAtMs = minted.second
+        return minted.first
+    }
 
-        val clientId = cachedClientId
-        if (clientId == null) {
-            Log.w(TAG, "no client id yet (access token not minted); skipping client token")
-            return null
-        }
+    private fun requestClientToken(clientId: String): Pair<String, Long>? {
         val session = session() ?: return null
-
+        val now = System.currentTimeMillis()
         val payload = buildJsonObject {
             putJsonObject("client_data") {
                 put("client_version", session.clientVersion)
@@ -319,54 +468,24 @@ object SpotifyToken {
                 }
             }
         }
-
-        // The ByteArray overload, deliberately: the String overload of
-        // toRequestBody rewrites a charset-less MediaType to
-        // "application/json; charset=utf-8", and clienttoken 400s on that
-        // exact header rather than the bare "application/json" the real web
-        // player sends.
         val request = Request.Builder()
             .url("https://clienttoken.spotify.com/v1/clienttoken")
             .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
             .header("Accept", "application/json")
             .header("User-Agent", CANVAS_UA)
             .build()
-
-        var lastCode = -1
         val body = runCatching {
             Http.client.newCall(request).execute().use { response ->
-                lastCode = response.code
                 if (response.isSuccessful) response.body?.string() else null
             }
-        }.onFailure { Log.w(TAG, "client-token request threw: ${it.message}") }.getOrNull()
-        if (body == null) {
-            Log.w(TAG, "client-token request failed, http $lastCode")
-            return null
-        }
-
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-        if (root == null) {
-            Log.w(TAG, "client-token response wasn't JSON")
-            return null
-        }
+        }.getOrNull() ?: return null
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val responseType = root["response_type"]?.jsonPrimitive?.contentOrNull
-        if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") {
-            Log.w(TAG, "client-token request rejected: $responseType")
-            return null
-        }
-        val granted = root["granted_token"]?.jsonObject
-        val token = granted?.get("token")?.jsonPrimitive?.contentOrNull
-        if (token == null) {
-            Log.w(TAG, "client-token response had no granted_token.token")
-            return null
-        }
-        val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull
-            ?.toLongOrNull() ?: 3600L
-
-        cachedClientToken = token
-        clientTokenExpiresAtMs = now + ttlSeconds * 1000
-        Log.d(TAG, "minted client token, good for ${ttlSeconds}s")
-        return token
+        if (responseType != "RESPONSE_GRANTED_TOKEN_RESPONSE") return null
+        val granted = root["granted_token"]?.jsonObject ?: return null
+        val token = granted["token"]?.jsonPrimitive?.contentOrNull ?: return null
+        val ttlSeconds = granted["expires_after_seconds"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 3600L
+        return token to (now + ttlSeconds * 1000L)
     }
 
     /**

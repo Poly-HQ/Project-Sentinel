@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.playback.SongBundleCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,24 +94,28 @@ object CanvasRepository {
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
 
-        return resolve(key, album != null) {
+        return resolve(key, album != null, songId = song.videoId) {
             if (spotifyFirst) {
                 raceInPriority(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
+                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.search(title, artist, album) },
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { M8tecAppleCanvas.search(title, artist, album) },
                     { AppleMusicWebCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
                     { BoiduArtworkCanvas.search(title, artist, album) },
+                    { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             } else {
                 raceInPriority(
                     { AppleMusicCanvas.search(title, artist, album) },
+                    { M8tecAppleCanvas.search(title, artist, album) },
                     { AppleMusicWebCanvas.search(title, artist, album) },
-                    { TidalCanvas.search(title, artist, album) },
                     { BoiduArtworkCanvas.search(title, artist, album) },
+                    { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
+                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             }
         }
@@ -139,13 +144,20 @@ object CanvasRepository {
         fun CanvasArtwork?.ok() = this?.takeIf { it.matches(title, artist, album) }
         val apple = async(Dispatchers.IO) {
             if (playing?.source == CanvasSource.APPLE) playing
-            else runCatching { AppleMusicCanvas.search(title, artist, album) }.getOrNull().ok()
+            else raceInPriority(
+                { AppleMusicCanvas.search(title, artist, album) },
+                { M8tecAppleCanvas.search(title, artist, album) },
+                { AppleMusicWebCanvas.search(title, artist, album) },
+            ) { it.matches(title, artist, album) }
         }
         val spotify = async(Dispatchers.IO) {
             when {
                 AppSettings.disableSpotifyCanvas.value -> null
                 playing?.source == CanvasSource.SPOTIFY -> playing
-                else -> runCatching { SpotifyCanvas.search(title, artist, album) }.getOrNull().ok()
+                else -> raceInPriority(
+                    { SpotifyCanvas.search(title, artist, album) },
+                    { SpotifyPublicCanvas.search(title, artist, album) },
+                ) { it.matches(title, artist, album) }
             }
         }
         buildMap {
@@ -191,20 +203,24 @@ object CanvasRepository {
             if (spotifyFirst) {
                 raceInPriority(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
+                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.searchAlbum(name, credit) },
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { M8tecAppleCanvas.searchAlbum(name, credit) },
                     { AppleMusicWebCanvas.searchAlbum(name, credit) },
-                    { TidalCanvas.searchAlbum(name, credit) },
                     { BoiduArtworkCanvas.searchAlbum(name, credit) },
+                    { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             } else {
                 raceInPriority(
                     { AppleMusicCanvas.searchAlbum(name, credit) },
+                    { M8tecAppleCanvas.searchAlbum(name, credit) },
                     { AppleMusicWebCanvas.searchAlbum(name, credit) },
-                    { TidalCanvas.searchAlbum(name, credit) },
                     { BoiduArtworkCanvas.searchAlbum(name, credit) },
+                    { TidalCanvas.searchAlbum(name, credit) },
                     { CommunityCanvas.searchAlbum(name, credit) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
+                    { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyPublicCanvas.searchAlbum(name, credit) },
                 ) { it.matches(name, credit, name) }
             }
         }
@@ -217,6 +233,7 @@ object CanvasRepository {
     private suspend fun resolve(
         key: String,
         withAlbum: Boolean,
+        songId: String? = null,
         lookUp: suspend () -> CanvasArtwork?,
     ): CanvasArtwork? = lock.withLock {
         synchronized(cache) {
@@ -226,9 +243,19 @@ object CanvasRepository {
                 ) return@withLock it.artwork
             }
         }
+        if (!songId.isNullOrBlank()) {
+            val disk = withContext(Dispatchers.IO) { SongBundleCache.readCanvas(songId) }
+            if (disk != null && !(AppSettings.disableSpotifyCanvas.value && disk.source == CanvasSource.SPOTIFY)) {
+                synchronized(cache) { cache[key] = Entry(disk, true) }
+                return@withLock disk
+            }
+        }
         val found = withContext(Dispatchers.IO) { lookUp() }
         if (AppSettings.disableSpotifyCanvas.value && found?.source == CanvasSource.SPOTIFY) return@withLock null
         synchronized(cache) { cache[key] = Entry(found, withAlbum) }
+        if (found != null && !songId.isNullOrBlank()) {
+            withContext(Dispatchers.IO) { SongBundleCache.writeCanvas(songId, found) }
+        }
         found
     }
 
