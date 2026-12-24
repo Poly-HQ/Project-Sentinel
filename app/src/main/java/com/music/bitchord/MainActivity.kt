@@ -3764,6 +3764,16 @@ private fun BitChordApp(
                                     artworkMotion = artworkMotion,
                                     replayYear = replayYearBadge,
                                     homeLayout = homeLayout,
+                                    accountAvatarUrl = account?.thumbnailUrl,
+                                    accountInitial = account?.name?.firstOrNull()?.uppercaseChar()?.toString(),
+                                    onAccountClick = {
+                                        if (signedIn) {
+                                            viewModel.loadChannels()
+                                            showAccountSelector = true
+                                        } else {
+                                            navigator.push(AppRoute.Settings)
+                                        }
+                                    },
                                     onTopPickLongPress = { pick ->
                                         pick.browseId?.let { browseId ->
                                             onShelfLongPress(
@@ -4498,7 +4508,8 @@ private fun BitChordApp(
                                 // Not on a release page, whose pill already carries
                                 // three of its own controls — Apple Music leaves the
                                 // profile off its album pages too.
-                                if (!isReleaseDetail) TopBarAccountButton(
+                                val onHomeRoot = route == null && detail == null && selectedTab == TAB_HOME
+                                if (!isReleaseDetail && !onHomeRoot) TopBarAccountButton(
                                     account = account,
                                     onClick = {
                                         if (signedIn) {

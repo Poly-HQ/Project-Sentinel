@@ -187,6 +187,9 @@ fun HomeScreen(
      * feed, which is YouTube's category page rather than the listener's Home.
      */
     homeLayout: HomeLayout = HomeLayout.Default,
+    accountAvatarUrl: String? = null,
+    accountInitial: String? = null,
+    onAccountClick: (() -> Unit)? = null,
 ) {
     // YouTube's Listen again drawn as Speed dial, a grid at the head of Home
     // (see [SpeedDialShelf]); off leaves the shelf as the feed's other rows are.
@@ -240,9 +243,16 @@ fun HomeScreen(
                     )
                 }
             }
-            if (onChipSelect != null && chips.isNotEmpty()) {
+            if (onChipSelect != null || onAccountClick != null) {
                 item(key = "home-chips") {
-                    HomeChipRow(chips, selectedChip, onChipSelect)
+                    HomeChipRow(
+                        chips = chips,
+                        selected = selectedChip,
+                        onSelect = onChipSelect,
+                        avatarUrl = accountAvatarUrl,
+                        avatarInitial = accountInitial,
+                        onAccountClick = onAccountClick,
+                    )
                 }
             }
             // Speed dial leads Home once the feed lands (see
@@ -335,32 +345,87 @@ fun HomeScreen(
     }
 }
 
-/**
- * Home's chips, as YouTube Music draws them: separate rounded rectangles in a
- * faint fill that scroll sideways, the selected one solid. There is no "All":
- * tapping the selected chip again clears it, back to the whole feed.
- */
 @Composable
 private fun HomeChipRow(
     chips: List<HomeChip>,
     selected: HomeChip?,
-    onSelect: (HomeChip?) -> Unit,
+    onSelect: ((HomeChip?) -> Unit)?,
+    avatarUrl: String?,
+    avatarInitial: String?,
+    onAccountClick: (() -> Unit)?,
 ) {
     val haptics = rememberHaptics()
-    LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
-        contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-        horizontalArrangement = Arrangement.spacedBy(CHIP_SPACING),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = PAGE_GUTTER, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        items(chips) { chip ->
-            HomeChipItem(
-                title = chip.title,
-                selected = chip == selected,
-                onClick = {
-                    haptics.play(Haptic.Select)
-                    onSelect(if (chip == selected) null else chip)
-                },
-            )
+        if (onAccountClick != null) {
+            if (!avatarUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(HOME_AVATAR_SIZE)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.play(Haptic.Tap)
+                            onAccountClick()
+                        },
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(HOME_AVATAR_SIZE)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable {
+                            haptics.play(Haptic.Tap)
+                            onAccountClick()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = avatarInitial?.takeIf { it.isNotBlank() } ?: "?",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.width(CHIP_SPACING))
+        }
+        if (onSelect != null) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(end = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(CHIP_SPACING),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                item(key = "home-chip-all") {
+                    HomeChipItem(
+                        title = "All",
+                        selected = selected == null,
+                        onClick = {
+                            if (selected != null) {
+                                haptics.play(Haptic.Select)
+                                onSelect(null)
+                            }
+                        },
+                    )
+                }
+                items(chips) { chip ->
+                    HomeChipItem(
+                        title = chip.title,
+                        selected = chip == selected,
+                        onClick = {
+                            haptics.play(Haptic.Select)
+                            onSelect(if (chip == selected) null else chip)
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -368,14 +433,20 @@ private fun HomeChipRow(
 @Composable
 private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurface
-    val fill by animateColorAsState(if (selected) ink else ink.copy(alpha = CHIP_FILL_ALPHA), label = "chipFill")
-    val label by animateColorAsState(if (selected) MaterialTheme.colorScheme.surface else ink, label = "chipLabel")
+    val fill by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary else ink.copy(alpha = CHIP_FILL_ALPHA),
+        label = "chipFill",
+    )
+    val label by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimary else ink,
+        label = "chipLabel",
+    )
     Box(
         modifier = Modifier
             .clip(ChipShape)
             .background(fill)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 15.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -387,10 +458,10 @@ private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
-private val ChipShape = RoundedCornerShape(8.dp)
+private val HOME_AVATAR_SIZE = 34.dp
+private val ChipShape = CircleShape
 private val CHIP_SPACING = 8.dp
-/** The unselected chip's fill: the page's ink, faint enough to sit on the backdrop. */
-private const val CHIP_FILL_ALPHA = 0.1f
+private const val CHIP_FILL_ALPHA = 0.12f
 
 /**
  * Home's rows in the listener's order.
