@@ -10,6 +10,7 @@
 
 <br/>
 
+[![Release](https://img.shields.io/github/v/release/Poly-HQ/Project-Sentinel?style=for-the-badge&color=a855f7&labelColor=0d1117)](https://github.com/Poly-HQ/Project-Sentinel/releases/latest)
 [![License](https://img.shields.io/github/license/Poly-HQ/Project-Sentinel?style=for-the-badge&labelColor=0d1117)](LICENSE)
 [![Upstream](https://img.shields.io/badge/Upstream-BitChord-a855f7?style=for-the-badge&labelColor=0d1117)](https://github.com/kushagrasinghx/BitChord)
 
@@ -30,17 +31,31 @@
 | Android TV (`:tv`) | `dev.polyhq.sentinel.tv` | `dev.polyhq.sentinel.tv.dev` | `minSdk 26` · `targetSdk 36` · `compileSdk 37` |
 | Wear OS (`:wearos`) | `dev.polyhq.sentinel` | `dev.polyhq.sentinel.dev` | `minSdk 30` · `targetSdk 36` · `compileSdk 36` |
 
-APKs include a universal build plus `armeabi-v7a`, `arm64-v8a`, and `x86_64` ABI splits.
+Release builds ship signed **Full** (SF Pro + Automix/Karaoke ONNX) and **Lite** (SF Pro, no ONNX) `arm64-v8a` APKs with the native Rust DSP library (`libsentinel_dsp.so`), with optional all-ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`, universal), Android TV, and Wear OS builds via GitHub Actions.
 
 ---
 
 ## Changes from Upstream BitChord
 
-- Rebranded display name, Gradle root project, and APK update prefix to **Project Sentinel** (`ProjectSentinel-` / `ProjectSentinelTV-`) across phone, TV, Wear OS, and shared UI string resources (43 locales).
+### Branding & Distribution
+- Rebranded display name, Gradle root project, and APK update prefix to **Project Sentinel** (`Sentinel-` / `ProjectSentinelTV-`) across phone, TV, Wear OS, and shared UI string resources (43 locales).
 - Changed Android `applicationId` to `dev.polyhq.sentinel` (and `.tv` / `.dev` variants) so Project Sentinel installs side-by-side with BitChord.
-- Pointed `AppUpdateChecker` release lookup to `Poly-HQ/Project-Sentinel`.
+- Linked `AppUpdateChecker` to `Poly-HQ/Project-Sentinel` with GitHub Releases API + `/releases/latest` web fallback, foreground re-checks, and a manual **Settings → Updates → Software Update** entry.
 - Updated `DiscordRPC`, `LastFM`, `ArtistFacts`, and HTTP `User-Agent` identifiers to `Project Sentinel`.
 - Preserved Kotlin package namespace (`com.music.bitchord`), JNI symbols, and all upstream license/copyright headers unchanged.
+
+### Player, Ambient Backdrop & Home UI
+- **Apple Music-style Animated Ambient Backdrop**: Added AGSL `RuntimeShader` swirl and multi-layer color-block animated backdrop driven by live artwork colors.
+- **Redesigned Landscape Player**: Blended artwork on the left, enlarged title/artist and inline 3-line synced lyrics on the right, tighter transport controls, Cast action beside the title, and blurred full-bleed music video background.
+- **Full-Bleed Music Video & Portrait Spacing**: Blended music video seamlessly into the player backdrop like artwork and tightened vertical spacing across title, scrubber, transport controls, and action icons.
+- **Mini Player Aura**: Added a localized, animated multi-color ambient glow extracted from the active thumbnail.
+- **Streamlined Home Header**: Replaced the wordmark and Wrapped/Replay button with a compact top row featuring a borderless circular user avatar on the left and a scrollable pill category bar starting with `All`.
+
+### Animated Artwork, Caching & Rust Haptics
+- **Multi-Provider Animated Artwork**: Added `M8tecAppleCanvas`, `AppleMusicWebCanvas`, `BoiduArtworkCanvas` (HLS-first), and cookie-less `SpotifyPublicCanvas` (Pathfinder + TOTP auth) alongside `AppleMusicCanvas`, `CommunityCanvas`, and `SpotifyCanvas`.
+- **Smarter Track Matching & Reliability**: Relaxed `CanvasArtwork` title/artist/album matching to handle `(feat. ...)`, `[From ...]`, `- Single`, `- Topic`, `"Various Artists"`, spacing differences, and single-vs-album editions; fixed Apple Music storefront mismatches, added multi-hit Spotify Canvas lookups, and tuned provider timeouts (`9s`).
+- **Full Song Bundle Caching (`SongBundleCache`)**: Persists track metadata, thumbnails (with Coil cache warming), synced lyrics, and animated canvas URLs alongside cached audio.
+- **Adaptive Music Haptics (Rust DSP)**: Built a native Rust DSP engine (`libsentinel_dsp.so`) with real-time adaptive haptics that calibrate sensitivity and cooldowns between normal tracks and bass-heavy dance tracks, plus refined UI and scrubber haptics.
 
 ---
 
