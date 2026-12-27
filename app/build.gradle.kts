@@ -331,6 +331,10 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.10.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-util")
+    implementation("com.github.styropyr0.PrismalAGSL:Prismal-android:v1.0.9") {
+        isTransitive = false
+    }
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")

@@ -90,6 +90,7 @@ import androidx.compose.animation.core.animateDpAsState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import com.styropyr0.prismal.shapes.PrismalRoundedRectangle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -400,19 +401,33 @@ fun MiniPlayer(
     }
 
     val slideDistance = if (barWidthPx > 0f) barWidthPx + cardGapPx else 1f
-    val cardSurfaceModifier: Modifier = Modifier
-        .clip(shape)
-        .then(
-            if (reduceDynamicBlur) {
-                Modifier.background(MaterialTheme.colorScheme.surface)
-            } else {
-                Modifier.optimizedHazeEffect(
-                    state = hazeState,
-                    style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
-                )
-            },
-        )
-        .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
+    val usePrismal = LocalPrismalGlassEnabled.current && LocalPrismalBackdrop.current != null
+    val cardSurfaceModifier: Modifier = if (usePrismal) {
+        Modifier
+            .prismalGlassSurface(
+                shape = { PrismalRoundedRectangle(18.dp) },
+                blurDp = 5.dp,
+                refractionHeightDp = 12.dp,
+                refractionAmountDp = 22.dp,
+                chromaticAberration = 0.25f,
+                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+            )
+            .clip(shape)
+    } else {
+        Modifier
+            .clip(shape)
+            .then(
+                if (reduceDynamicBlur) {
+                    Modifier.background(MaterialTheme.colorScheme.surface)
+                } else {
+                    Modifier.optimizedHazeEffect(
+                        state = hazeState,
+                        style = HazeMaterials.thin(MaterialTheme.colorScheme.surface),
+                    )
+                },
+            )
+            .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
+    }
 
     Box(
         modifier = modifier

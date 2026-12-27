@@ -300,6 +300,11 @@ import com.music.bitchord.ui.components.LastfmLoginAlert
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberSnapshotBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.snapshotBackdropSource
 import com.music.bitchord.ui.components.isGlassSupported
+import com.music.bitchord.ui.components.LocalPrismalBackdrop
+import com.music.bitchord.ui.components.LocalPrismalGlassEnabled
+import com.styropyr0.prismal.PrismalGlass
+import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import com.music.bitchord.data.sources.SourceConfig
 import com.music.bitchord.data.sources.SourceKind
 import com.music.bitchord.data.sources.SourceRegistry
@@ -481,8 +486,22 @@ class MainActivity : AppCompatActivity() {
                 ThemeMode.DARK -> true
             }
             BitChordTheme(darkTheme = darkTheme, font = appFont) {
+                val prismalGlassSetting by AppSettings.prismalGlass.collectAsStateWithLifecycle()
+                val reduceDynamicBlurRoot by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+                val prismalGlassActive = prismalGlassSetting && PrismalGlass.isSupported() && !reduceDynamicBlurRoot
+                val windowBackground = MaterialTheme.colorScheme.background
+                val prismalBackdrop = rememberPrismalGlassLayer(
+                    onDraw = remember(windowBackground) {
+                        {
+                            drawRect(windowBackground)
+                            drawContent()
+                        }
+                    },
+                )
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides iosOverscrollFactory,
+                    LocalPrismalGlassEnabled provides prismalGlassActive,
+                    LocalPrismalBackdrop provides prismalBackdrop,
                 ) {
                 // The window's width, measured rather than asked for.
                 //
@@ -3150,7 +3169,12 @@ private fun BitChordApp(
                                     alpha = 1f - 0.12f * backProgress
                                 }
                             }
-                            .hazeSource(hazeState),
+                            .hazeSource(hazeState)
+                            .then(
+                                LocalPrismalBackdrop.current?.takeIf { LocalPrismalGlassEnabled.current }
+                                    ?.let { Modifier.prismalGlassLayer(it) }
+                                    ?: Modifier,
+                            ),
                         label = "content",
                     ) { destination ->
                         // Every branch below reads `destination` rather than the

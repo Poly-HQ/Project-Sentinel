@@ -61,6 +61,9 @@ import com.music.bitchord.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import com.styropyr0.prismal.components.LocalPrismalBottomTabHighlightedIndex
+import com.styropyr0.prismal.components.PrismalGlassBottomTab
+import com.styropyr0.prismal.components.PrismalGlassBottomTabs
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -189,6 +192,75 @@ fun FloatingBottomBar(
     val glassSpec: AnimationSpec<Float> = if (reduceAnimation) snap() else GlassSpring
 
     val haptics = rememberHaptics()
+    val prismalBackdrop = LocalPrismalBackdrop.current
+    if (LocalPrismalGlassEnabled.current && prismalBackdrop != null) {
+        val activeTint = MaterialTheme.colorScheme.onSurface
+        val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(floatingBarInsets)
+                .padding(horizontal = NAV_BAR_GUTTER, vertical = 6.dp),
+        ) {
+            PrismalGlassBottomTabs(
+                selectedTabIndex = { selectedIndex },
+                onTabSelected = { index ->
+                    if (index == selectedIndex) {
+                        onActiveTabTap()
+                    } else {
+                        haptics.play(Haptic.Select)
+                        onTabSelected(index)
+                    }
+                },
+                backdrop = prismalBackdrop,
+                tabsCount = tabs.size,
+                modifier = Modifier.fillMaxWidth(),
+                dropletContentTint = MaterialTheme.colorScheme.primary,
+                blurRadius = 4.dp,
+                refractionHeight = 16.dp,
+                refractionAmount = 26.dp,
+                dropletChromaticAberration = 0.45f,
+                dropletRefractionHeight = 14.dp,
+                dropletRefractionAmount = 16.dp,
+                pressGlow = 0.65f,
+                renderWithLowOverhead = true,
+                hapticFeedback = true,
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    PrismalGlassBottomTab(
+                        onClick = {
+                            if (index == selectedIndex) {
+                                onActiveTabTap()
+                            } else {
+                                haptics.play(Haptic.Select)
+                                onTabSelected(index)
+                            }
+                        },
+                    ) {
+                        val highlighted = LocalPrismalBottomTabHighlightedIndex.current() == index
+                        val tabTint = if (highlighted) activeTint else inactiveTint
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label,
+                            tint = tabTint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = if (highlighted) FontWeight.W600 else FontWeight.W500,
+                            ),
+                            color = tabTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }

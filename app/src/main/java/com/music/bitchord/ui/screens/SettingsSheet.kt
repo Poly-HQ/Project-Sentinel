@@ -152,6 +152,7 @@ import com.music.bitchord.ui.components.languageDisplayNameRes
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.SearchField
 import com.music.bitchord.ui.components.thumbnailBorder
+import com.styropyr0.prismal.PrismalGlass
 import com.music.bitchord.ui.performance.resolvePerformanceRefreshRate
 import com.music.bitchord.ui.performance.supportedPerformanceRefreshRates
 import com.music.bitchord.data.model.Account
@@ -264,6 +265,7 @@ fun SettingsScreen(
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val disableBlendEffects by AppSettings.disableBlendEffects.collectAsStateWithLifecycle()
+    val prismalGlass by AppSettings.prismalGlass.collectAsStateWithLifecycle()
     val lyricsBlur by AppSettings.lyricsBlur.collectAsStateWithLifecycle()
     val animatedCanvas by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
     val disableArtistVideo by AppSettings.disableArtistVideo.collectAsStateWithLifecycle()
@@ -1349,6 +1351,23 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setDisableBlendEffects(!disableBlendEffects) },
+                )
+            }
+            val prismalSupported = PrismalGlass.isSupported()
+            row("Prismal Liquid Glass", "prismal", "liquid", "glass", "agsl", "blur") {
+                SettingsRow(
+                    icon = SfIcons.AutoAwesome,
+                    title = "Prismal Liquid Glass",
+                    subtitle = "AGSL liquid refraction on floating bars and controls",
+                    enabled = prismalSupported,
+                    trailing = {
+                        IosSwitch(
+                            checked = prismalGlass,
+                            onCheckedChange = AppSettings::setPrismalGlass,
+                            enabled = prismalSupported,
+                        )
+                    },
+                    onClick = { AppSettings.setPrismalGlass(!prismalGlass) },
                 )
             }
             if (fullBleedArtworkAvailable(windowWidth)) {

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
+import com.styropyr0.prismal.shapes.PrismalCapsule
 import androidx.compose.material.icons.Icons
 import com.music.bitchord.ui.icons.SfIcons
 import androidx.compose.material.icons.rounded.Person
@@ -485,6 +486,20 @@ private fun artworkPageSurface(
 ): Modifier {
     val container = MaterialTheme.colorScheme.surface
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val usePrismal = LocalPrismalGlassEnabled.current && LocalPrismalBackdrop.current != null && !reduceDynamicBlur
+
+    if (usePrismal) {
+        return Modifier
+            .prismalGlassSurface(
+                shape = { PrismalCapsule() },
+                blurDp = 4.dp,
+                refractionHeightDp = 10.dp,
+                refractionAmountDp = 18.dp,
+                chromaticAberration = 0.2f,
+                tint = container.copy(alpha = 0.38f),
+            )
+            .clip(shape)
+    }
 
     return Modifier
         .clip(shape)
