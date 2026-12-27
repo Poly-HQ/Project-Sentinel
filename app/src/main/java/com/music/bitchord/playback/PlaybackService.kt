@@ -2396,7 +2396,10 @@ class PlaybackService : MediaLibraryService() {
         TvKaraokeServer.attach(
             context = this,
             playerProvider = { player },
+            spareProvider = { spare },
             resolveStream = ::resolveForCast,
+            cancelCrossfade = { crossfade?.onSkipRequested() },
+            onSilenceHaptics = { if (::musicHaptics.isInitialized) musicHaptics.flushPending() },
         )
     }
 
@@ -2612,7 +2615,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
             },
-            versionSwapActive = { versionSwapJob?.isActive == true },
+            versionSwapActive = { versionSwapJob?.isActive == true || TvKaraokeServer.state.value.tvAudioMode },
             // Direct Source Stream fetches the next track only in the last
             // seconds before the blend, so the marker waits for its audio:
             // a window shown over a track that may still fall back to YouTube
@@ -8280,7 +8283,7 @@ class PlaybackService : MediaLibraryService() {
                 loudness = loudness,
                 karaoke = karaoke,
                 onAudibleBlock = { block, sr ->
-                    if (transition === activeFilter && isPlaybackAudible && ::musicHaptics.isInitialized && musicHaptics.enabled) {
+                    if (transition === activeFilter && isPlaybackAudible && ::musicHaptics.isInitialized && musicHaptics.enabled && !TvKaraokeServer.state.value.active) {
                         runCatching {
                             if (sr > 0 && sr != musicHapticsSampleRate) {
                                 musicHapticsSampleRate = sr

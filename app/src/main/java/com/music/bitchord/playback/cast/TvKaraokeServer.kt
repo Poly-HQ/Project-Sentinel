@@ -1,7 +1,10 @@
 package com.music.bitchord.playback.cast
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -12,7 +15,10 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.canvas.CanvasRepository
+import com.music.bitchord.data.canvas.SpotifyCanvas
+import com.music.bitchord.data.canvas.SpotifyPublicCanvas
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.settings.AppSettings
@@ -55,11 +61,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.URI
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 
 data class TvCastState(
@@ -77,11 +86,14 @@ data class TvCastState(
 )
 
 object TvKaraokeServer {
+    private const val TAG = "SentinelTvCast"
     private const val DEFAULT_PORT = 8765
     private const val SYNC_INTERVAL_MS = 900L
+    private const val MAX_CANVAS_BYTES = 14 * 1024 * 1024
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = CopyOnWriteArraySet<DefaultWebSocketServerSession>()
+    private val canvasRevCounter = AtomicInteger(0)
 
     private val _state = MutableStateFlow(TvCastState())
     val state: StateFlow<TvCastState> = _state.asStateFlow()
@@ -93,7 +105,16 @@ object TvKaraokeServer {
     private var playerProvider: (() -> ExoPlayer?)? = null
 
     @Volatile
+    private var spareProvider: (() -> ExoPlayer?)? = null
+
+    @Volatile
     private var resolveStream: (suspend (MediaItem) -> CastStream?)? = null
+
+    @Volatile
+    private var cancelCrossfade: (() -> Unit)? = null
+
+    @Volatile
+    private var onSilenceHaptics: (() -> Unit)? = null
 
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
     private var syncJob: Job? = null
@@ -117,6 +138,12 @@ object TvKaraokeServer {
     private var cachedCanvasUrl: String = ""
 
     @Volatile
+    private var cachedCanvasRemoteUrl: String? = null
+
+    @Volatile
+    private var cachedCanvasMp4: ByteArray? = null
+
+    @Volatile
     private var cachedPalette: List<String> = DEFAULT_PALETTE
 
     @Volatile
@@ -125,11 +152,17 @@ object TvKaraokeServer {
     fun attach(
         context: Context,
         playerProvider: () -> ExoPlayer?,
+        spareProvider: (() -> ExoPlayer?)? = null,
         resolveStream: suspend (MediaItem) -> CastStream?,
+        cancelCrossfade: (() -> Unit)? = null,
+        onSilenceHaptics: (() -> Unit)? = null,
     ) {
         this.appContext = context.applicationContext
         this.playerProvider = playerProvider
+        this.spareProvider = spareProvider
         this.resolveStream = resolveStream
+        this.cancelCrossfade = cancelCrossfade
+        this.onSilenceHaptics = onSilenceHaptics
         if (_state.value.active) {
             ensureSyncLoop()
             applyPhoneVolume(_state.value.tvAudioMode)
@@ -139,7 +172,10 @@ object TvKaraokeServer {
     fun detach() {
         applyPhoneVolume(muted = false)
         playerProvider = null
+        spareProvider = null
         resolveStream = null
+        cancelCrossfade = null
+        onSilenceHaptics = null
     }
 
     suspend fun start(): Result<String> = withContext(Dispatchers.IO) {
@@ -167,6 +203,7 @@ object TvKaraokeServer {
                 error = null,
             )
         }
+        runCatching { onSilenceHaptics?.invoke() }
         applyPhoneVolume(_state.value.tvAudioMode)
         ensureSyncLoop()
         Result.success(url)
@@ -183,7 +220,10 @@ object TvKaraokeServer {
         val oldSessions = sessions.toList()
         sessions.clear()
         currentTrackId = ""
+        currentArtworkUrl = ""
         cachedCanvasUrl = ""
+        cachedCanvasRemoteUrl = null
+        cachedCanvasMp4 = null
         cachedLyrics = emptyList()
         cachedPalette = DEFAULT_PALETTE
         _state.update {
@@ -210,6 +250,12 @@ object TvKaraokeServer {
     fun setTvAudioMode(enabled: Boolean) {
         _state.update { it.copy(tvAudioMode = enabled) }
         if (_state.value.active) {
+            if (enabled) {
+                runOnMain {
+                    runCatching { cancelCrossfade?.invoke() }
+                    runCatching { onSilenceHaptics?.invoke() }
+                }
+            }
             applyPhoneVolume(muted = enabled)
             scope.launch {
                 refreshAndBroadcast(forceState = true)
@@ -277,6 +323,9 @@ object TvKaraokeServer {
             get("/art") {
                 serveArtwork(call)
             }
+            get("/canvas") {
+                serveCanvas(call)
+            }
             get("/audio") {
                 serveAudio(call)
             }
@@ -312,6 +361,9 @@ object TvKaraokeServer {
             if (forceState || currentTrackId.isNotEmpty()) {
                 currentTrackId = ""
                 currentArtworkUrl = ""
+                cachedCanvasUrl = ""
+                cachedCanvasRemoteUrl = null
+                cachedCanvasMp4 = null
                 latestStateJson = emptyStateJson()
                 latestSyncJson = emptySyncJson()
                 broadcast(latestStateJson)
@@ -319,19 +371,24 @@ object TvKaraokeServer {
             return
         }
         val itemChanged = snap.trackId != currentTrackId
+        val artChanged = !itemChanged && snap.artworkUrl != currentArtworkUrl && snap.artworkUrl.isNotBlank()
         if (itemChanged) {
             currentTrackId = snap.trackId
             currentArtworkUrl = snap.artworkUrl
             cachedCanvasUrl = ""
+            cachedCanvasRemoteUrl = null
+            cachedCanvasMp4 = null
             cachedLyrics = emptyList()
             cachedPalette = DEFAULT_PALETTE
             enrichTrack(snap)
+        } else if (artChanged) {
+            currentArtworkUrl = snap.artworkUrl
         }
         val stateJson = buildStateJson(snap)
         val syncJson = buildSyncJson(snap)
         latestStateJson = stateJson
         latestSyncJson = syncJson
-        if (forceState || itemChanged) {
+        if (forceState || itemChanged || artChanged) {
             broadcast(stateJson)
         }
         broadcast(syncJson)
@@ -355,9 +412,12 @@ object TvKaraokeServer {
                 }
             }
             val canvasJob = launch {
-                val canvasUrl = runCatching { CanvasRepository.canvasFor(song)?.url }.getOrNull()?.takeIf { it.isNotBlank() }
-                if (currentTrackId == targetId && canvasUrl != null) {
-                    cachedCanvasUrl = canvasUrl
+                val resolved = resolveTvCanvas(song)
+                if (currentTrackId == targetId && resolved != null) {
+                    cachedCanvasMp4 = resolved.bytes
+                    cachedCanvasRemoteUrl = resolved.remoteMp4Url
+                    val rev = canvasRevCounter.incrementAndGet()
+                    cachedCanvasUrl = "/canvas?id=${Uri.encode(targetId)}&v=$rev"
                     latestStateJson = buildStateJson(readPlayerSnapshot() ?: snap)
                     broadcast(latestStateJson)
                 }
@@ -387,6 +447,151 @@ object TvKaraokeServer {
             lyricsJob.join()
         }
     }
+
+    private data class ResolvedTvCanvas(
+        val bytes: ByteArray? = null,
+        val remoteMp4Url: String? = null,
+    )
+
+    private suspend fun resolveTvCanvas(song: com.music.bitchord.data.model.Song): ResolvedTvCanvas? =
+        withContext(Dispatchers.IO) {
+            val primary = runCatching { CanvasRepository.canvasFor(song) }.getOrNull()
+            val candidates = listOfNotNull(primary?.url, primary?.fallbackUrl)
+            val directMp4 = candidates.firstOrNull { isDirectMp4(it) }
+            if (directMp4 != null) {
+                Log.i(TAG, "TV canvas direct MP4: $directMp4")
+                return@withContext ResolvedTvCanvas(remoteMp4Url = directMp4)
+            }
+            val hlsUrl = candidates.firstOrNull { it.contains(".m3u8", ignoreCase = true) }
+            if (hlsUrl != null) {
+                val mp4Bytes = runCatching { resolveHlsToMp4Bytes(hlsUrl) }.getOrNull()
+                if (mp4Bytes != null && mp4Bytes.size > 4096) {
+                    Log.i(TAG, "TV canvas HLS->fMP4 ready (${mp4Bytes.size} bytes)")
+                    return@withContext ResolvedTvCanvas(bytes = mp4Bytes)
+                }
+            }
+            if (!AppSettings.disableSpotifyCanvas.value && song.title.isNotBlank() && song.artist.isNotBlank()) {
+                val spotifyFallback = runCatching {
+                    SpotifyPublicCanvas.search(song.title, song.artist, song.albumName)
+                        ?: SpotifyCanvas.search(song.title, song.artist, song.albumName)
+                }.getOrNull()
+                val spMp4 = listOfNotNull(spotifyFallback?.url, spotifyFallback?.fallbackUrl)
+                    .firstOrNull { isDirectMp4(it) }
+                if (spMp4 != null) {
+                    Log.i(TAG, "TV canvas Spotify MP4 fallback: $spMp4")
+                    return@withContext ResolvedTvCanvas(remoteMp4Url = spMp4)
+                }
+            }
+            null
+        }
+
+    private fun isDirectMp4(url: String): Boolean {
+        val clean = url.substringBefore('?').lowercase()
+        return clean.endsWith(".mp4") || clean.endsWith(".m4v") || clean.endsWith(".webm")
+    }
+
+    private fun resolveHlsToMp4Bytes(masterUrl: String): ByteArray? {
+        val masterBody = fetchText(masterUrl) ?: return null
+        val mediaPlaylistUrl = if (masterBody.contains("#EXT-X-STREAM-INF")) {
+            pickH264Variant(masterUrl, masterBody) ?: return null
+        } else {
+            masterUrl
+        }
+        val mediaBody = if (mediaPlaylistUrl == masterUrl) masterBody else (fetchText(mediaPlaylistUrl) ?: return null)
+        val out = ByteArrayOutputStream()
+        val lines = mediaBody.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        var initAdded = false
+        var pendingRange: Pair<Long, Long>? = null
+        var lastOffset = 0L
+        var segmentCount = 0
+
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val mapUri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.getOrNull(1) ?: continue
+                val mapRange = Regex("""BYTERANGE="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                val resolvedMap = resolveRelativeUrl(mediaPlaylistUrl, mapUri)
+                val rangeHeader = mapRange?.let { parseHlsByteRange(it, 0L) }?.let { (start, len) ->
+                    lastOffset = start + len
+                    "bytes=$start-${start + len - 1}"
+                }
+                val initBytes = fetchBytes(resolvedMap, rangeHeader) ?: return null
+                out.write(initBytes)
+                initAdded = true
+            } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
+                val spec = line.removePrefix("#EXT-X-BYTERANGE:").trim()
+                val parsed = parseHlsByteRange(spec, lastOffset)
+                if (parsed != null) {
+                    pendingRange = parsed
+                    lastOffset = parsed.first + parsed.second
+                }
+            } else if (!line.startsWith("#")) {
+                val lower = line.substringBefore('?').lowercase()
+                if (!initAdded && lower.endsWith(".ts")) return null
+                val segUrl = resolveRelativeUrl(mediaPlaylistUrl, line)
+                val rangeHeader = pendingRange?.let { (start, len) -> "bytes=$start-${start + len - 1}" }
+                pendingRange = null
+                val segBytes = fetchBytes(segUrl, rangeHeader) ?: return null
+                if (out.size() + segBytes.size > MAX_CANVAS_BYTES) break
+                out.write(segBytes)
+                segmentCount++
+                if (segmentCount >= 8) break
+            }
+        }
+        return if (initAdded && segmentCount > 0) out.toByteArray() else null
+    }
+
+    private fun pickH264Variant(masterUrl: String, masterBody: String): String? {
+        data class Variant(val url: String, val bandwidth: Long, val isAvc: Boolean)
+        val variants = mutableListOf<Variant>()
+        val lines = masterBody.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                val bw = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val codecs = Regex("""CODECS="([^"]+)"""").find(line)?.groupValues?.getOrNull(1).orEmpty().lowercase()
+                val isAvc = codecs.contains("avc1") || (!codecs.contains("hvc1") && !codecs.contains("hev1"))
+                val nextUri = lines.getOrNull(i + 1)?.takeIf { !it.startsWith("#") }
+                if (nextUri != null) {
+                    variants.add(Variant(resolveRelativeUrl(masterUrl, nextUri), bw, isAvc))
+                }
+                i += 2
+            } else {
+                i++
+            }
+        }
+        val preferred = variants.filter { it.isAvc }.maxByOrNull { it.bandwidth }
+            ?: variants.maxByOrNull { it.bandwidth }
+        return preferred?.url
+    }
+
+    private fun parseHlsByteRange(spec: String, fallbackOffset: Long): Pair<Long, Long>? {
+        val parts = spec.split('@')
+        val len = parts.getOrNull(0)?.toLongOrNull() ?: return null
+        val start = parts.getOrNull(1)?.toLongOrNull() ?: fallbackOffset
+        if (len <= 0L || start < 0L) return null
+        return start to len
+    }
+
+    private fun resolveRelativeUrl(base: String, relative: String): String =
+        runCatching { URI(base).resolve(relative).toString() }.getOrDefault(relative)
+
+    private fun fetchText(url: String): String? = runCatching {
+        val req = Request.Builder().url(url).build()
+        Http.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            resp.body?.string()
+        }
+    }.getOrNull()
+
+    private fun fetchBytes(url: String, rangeHeader: String? = null): ByteArray? = runCatching {
+        val builder = Request.Builder().url(url)
+        if (!rangeHeader.isNullOrBlank()) builder.header("Range", rangeHeader)
+        Http.client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 206) return@runCatching null
+            resp.body?.bytes()
+        }
+    }.getOrNull()
 
     private suspend fun extractPalette(context: Context, artworkUrl: String): List<String>? =
         withContext(Dispatchers.IO) {
@@ -418,6 +623,10 @@ object TvKaraokeServer {
 
     private suspend fun readPlayerSnapshot(): PlayerSnapshot? = withContext(Dispatchers.Main.immediate) {
         val p = playerProvider?.invoke() ?: return@withContext null
+        if (_state.value.active && _state.value.tvAudioMode) {
+            runCatching { if (p.volume != 0f) p.volume = 0f }
+            runCatching { spareProvider?.invoke()?.let { sp -> if (sp.volume != 0f) sp.volume = 0f } }
+        }
         val item = p.currentMediaItem ?: return@withContext null
         val song = item.toSong()
         PlayerSnapshot(
@@ -426,21 +635,38 @@ object TvKaraokeServer {
             title = song.title,
             artist = song.artist,
             artworkUrl = song.thumbnailUrl.orEmpty(),
+            isExplicit = song.isExplicit == true,
+            qualityBadge = currentQualityBadge(),
             playing = p.isPlaying,
             positionMs = p.currentPosition.coerceAtLeast(0L),
             durationMs = p.duration.takeIf { it > 0L } ?: 0L,
         )
     }
 
+    private fun currentQualityBadge(): String {
+        val stats = NerdStats.current.value
+        val spatial = AppSettings.spatialAudio.value
+        return when {
+            stats?.isLossless == true -> if (stats.isHiRes) "hires" else "lossless"
+            stats?.isDolbyAtmos == true || spatial -> "dolby"
+            stats?.isHiQuality == true -> "hq"
+            else -> ""
+        }
+    }
+
     private fun applyPhoneVolume(muted: Boolean) {
-        val target = playerProvider ?: return
         val volume = if (muted) 0f else 1f
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            runCatching { target()?.volume = volume }
+        runOnMain {
+            runCatching { playerProvider?.invoke()?.volume = volume }
+            runCatching { spareProvider?.invoke()?.volume = volume }
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
         } else {
-            scope.launch(Dispatchers.Main.immediate) {
-                runCatching { target()?.volume = volume }
-            }
+            scope.launch(Dispatchers.Main.immediate) { block() }
         }
     }
 
@@ -461,23 +687,74 @@ object TvKaraokeServer {
             call.respond(HttpStatusCode.NotFound)
             return
         }
-        val activeTrackId = currentTrackId
-        val req = Request.Builder().url(art).build()
-        val executed = runCatching { Http.client.newCall(req).execute() }.getOrNull()
-        if (executed == null || !executed.isSuccessful) {
+        call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        if (art.startsWith("http://", ignoreCase = true) || art.startsWith("https://", ignoreCase = true)) {
+            val req = Request.Builder().url(art).build()
+            val executed = runCatching { Http.client.newCall(req).execute() }.getOrNull()
+            if (executed != null && executed.isSuccessful) {
+                executed.use { resp ->
+                    val ct = resp.header("Content-Type")?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+                        ?: ContentType.Image.JPEG
+                    call.respondOutputStream(contentType = ct, status = HttpStatusCode.OK) {
+                        resp.body?.byteStream()?.copyTo(this)
+                    }
+                }
+                return
+            }
             executed?.close()
-            call.respond(HttpStatusCode.BadGateway)
+        }
+        val ctx = appContext ?: run {
+            call.respond(HttpStatusCode.NotFound)
             return
         }
-        executed.use { resp ->
-            val ct = resp.header("Content-Type")?.let { runCatching { ContentType.parse(it) }.getOrNull() }
-                ?: ContentType.Image.JPEG
-            call.response.header(HttpHeaders.CacheControl, "no-cache")
-            call.response.header("X-Track-Id", activeTrackId)
-            call.respondOutputStream(contentType = ct, status = HttpStatusCode.OK) {
-                resp.body?.byteStream()?.copyTo(this)
-            }
+        val bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(ctx)
+                    .data(art)
+                    .size(1024, 1024)
+                    .allowHardware(false)
+                    .build()
+                (SingletonImageLoader.get(ctx).execute(req) as? SuccessResult)?.image?.toBitmap()
+            }.getOrNull()
+        } ?: run {
+            call.respond(HttpStatusCode.NotFound)
+            return
         }
+        call.respondOutputStream(contentType = ContentType.Image.JPEG, status = HttpStatusCode.OK) {
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, this)
+        }
+    }
+
+    private suspend fun serveCanvas(call: ApplicationCall) {
+        val range = call.request.headers[HttpHeaders.Range]
+        val memBytes = cachedCanvasMp4
+        if (memBytes != null) {
+            val total = memBytes.size.toLong()
+            val (start, end, partial) = parseRange(range, total)
+            val length = (end - start + 1).coerceAtLeast(0L)
+            call.response.header(HttpHeaders.AcceptRanges, "bytes")
+            call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (partial) {
+                call.response.header(HttpHeaders.ContentRange, "bytes $start-$end/$total")
+            }
+            call.response.header(HttpHeaders.ContentLength, length.toString())
+            call.respondOutputStream(
+                contentType = ContentType.Video.MP4,
+                status = if (partial) HttpStatusCode.PartialContent else HttpStatusCode.OK,
+            ) {
+                write(memBytes, start.toInt(), length.toInt())
+                flush()
+            }
+            return
+        }
+        val remoteUrl = cachedCanvasRemoteUrl
+        if (!remoteUrl.isNullOrBlank()) {
+            relayRemoteStream(call, remoteUrl, "video/mp4", range)
+            return
+        }
+        call.respond(HttpStatusCode.NotFound)
     }
 
     private suspend fun serveAudio(call: ApplicationCall) {
@@ -494,7 +771,7 @@ object TvKaraokeServer {
         } else null
 
         if (remote != null) {
-            relayRemoteAudio(call, remote.url, remote.mimeType, range)
+            relayRemoteStream(call, remote.url, remote.mimeType, range)
             return
         }
         if (localUri != null && (localUri.scheme == "file" || localUri.scheme == "content")) {
@@ -504,7 +781,7 @@ object TvKaraokeServer {
         call.respond(HttpStatusCode.NotFound)
     }
 
-    private suspend fun relayRemoteAudio(
+    private suspend fun relayRemoteStream(
         call: ApplicationCall,
         url: String,
         fallbackMime: String,
@@ -635,13 +912,18 @@ object TvKaraokeServer {
         }
         val paletteArr = JSONArray()
         cachedPalette.forEach { paletteArr.put(it) }
+        val artPath = if (snap.artworkUrl.isNotBlank()) {
+            "/art?id=${Uri.encode(snap.trackId)}&h=${snap.artworkUrl.hashCode()}"
+        } else ""
         return JSONObject()
             .put("type", "state")
             .put("trackId", snap.trackId)
             .put("title", snap.title)
             .put("artist", snap.artist)
+            .put("isExplicit", snap.isExplicit)
+            .put("qualityBadge", snap.qualityBadge)
             .put("durationMs", snap.durationMs)
-            .put("artworkUrl", if (snap.artworkUrl.isNotBlank()) "/art?id=${Uri.encode(snap.trackId)}" else "")
+            .put("artworkUrl", artPath)
             .put("canvasUrl", cachedCanvasUrl)
             .put("palette", paletteArr)
             .put("lyrics", lyricsArr)
@@ -658,6 +940,7 @@ object TvKaraokeServer {
         .put("playing", snap.playing)
         .put("posMs", snap.positionMs)
         .put("durationMs", snap.durationMs)
+        .put("qualityBadge", snap.qualityBadge)
         .put("lyricsOffsetMs", AppSettings.lyricsOffsetMs.value)
         .put("audioMode", if (_state.value.tvAudioMode) "tv" else "display")
         .toString()
@@ -667,6 +950,8 @@ object TvKaraokeServer {
         .put("trackId", "")
         .put("title", "")
         .put("artist", "")
+        .put("isExplicit", false)
+        .put("qualityBadge", "")
         .put("durationMs", 0)
         .put("artworkUrl", "")
         .put("canvasUrl", "")
@@ -683,6 +968,7 @@ object TvKaraokeServer {
         .put("playing", false)
         .put("posMs", 0)
         .put("durationMs", 0)
+        .put("qualityBadge", "")
         .put("audioMode", "display")
         .toString()
 
@@ -715,6 +1001,8 @@ object TvKaraokeServer {
         val title: String,
         val artist: String,
         val artworkUrl: String,
+        val isExplicit: Boolean,
+        val qualityBadge: String,
         val playing: Boolean,
         val positionMs: Long,
         val durationMs: Long,

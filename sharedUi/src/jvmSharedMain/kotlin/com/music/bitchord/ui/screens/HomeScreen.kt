@@ -69,7 +69,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -441,11 +445,42 @@ private fun HomeChipRow(
             val canScrollRight by remember { derivedStateOf { chipListState.canScrollForward } }
             val leftEdgeAlpha by animateFloatAsState(if (canScrollLeft) 1f else 0f, tween(180), label = "chipLeftEdge")
             val rightEdgeAlpha by animateFloatAsState(if (canScrollRight) 1f else 0f, tween(180), label = "chipRightEdge")
-            val fadeColor = MaterialTheme.colorScheme.background
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 LazyRow(
                     state = chipListState,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (leftEdgeAlpha > 0.01f || rightEdgeAlpha > 0.01f) {
+                                Modifier
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (size.width > 1f) {
+                                            val leftPx = 52.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                            val rightPx = 60.dp.toPx().coerceAtMost(size.width * 0.35f)
+                                            val lFrac = (leftPx / size.width).coerceIn(0.02f, 0.45f)
+                                            val rFrac = (1f - rightPx / size.width).coerceIn(0.55f, 0.98f)
+                                            drawRect(
+                                                brush = Brush.horizontalGradient(
+                                                    0f to Color.Black.copy(alpha = 1f - leftEdgeAlpha),
+                                                    (lFrac * 0.42f) to Color.Black.copy(alpha = 1f - 0.88f * leftEdgeAlpha),
+                                                    lFrac to Color.Black,
+                                                    rFrac to Color.Black,
+                                                    (rFrac + (1f - rFrac) * 0.58f) to Color.Black.copy(alpha = 1f - 0.88f * rightEdgeAlpha),
+                                                    1f to Color.Black.copy(alpha = 1f - rightEdgeAlpha),
+                                                ),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            },
+                        ),
                     contentPadding = PaddingValues(end = PAGE_GUTTER + 34.dp),
                     horizontalArrangement = Arrangement.spacedBy(CHIP_SPACING),
                     verticalAlignment = Alignment.CenterVertically,
@@ -479,26 +514,23 @@ private fun HomeChipRow(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .width(56.dp)
-                            .height(42.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
                             .background(
-                                Brush.horizontalGradient(
-                                    0f to fadeColor.copy(alpha = leftEdgeAlpha),
-                                    0.38f to fadeColor.copy(alpha = 0.94f * leftEdgeAlpha),
-                                    0.72f to fadeColor.copy(alpha = 0.58f * leftEdgeAlpha),
+                                Brush.radialGradient(
+                                    0f to Color.Black.copy(alpha = 0.42f * leftEdgeAlpha),
+                                    0.72f to Color.Black.copy(alpha = 0.14f * leftEdgeAlpha),
                                     1f to Color.Transparent,
                                 ),
                             )
                             .clickable { chipScope.launch { chipListState.animateScrollBy(-220f) } },
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronLeft,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.9f * leftEdgeAlpha),
-                            modifier = Modifier
-                                .padding(start = 2.dp)
-                                .size(18.dp)
-                                .align(Alignment.CenterStart),
+                            tint = Color.White.copy(alpha = 0.92f * leftEdgeAlpha),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -506,26 +538,24 @@ private fun HomeChipRow(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .width(64.dp)
-                            .height(42.dp)
+                            .padding(end = 6.dp)
+                            .size(32.dp)
+                            .clip(CircleShape)
                             .background(
-                                Brush.horizontalGradient(
-                                    0f to Color.Transparent,
-                                    0.28f to fadeColor.copy(alpha = 0.58f * rightEdgeAlpha),
-                                    0.62f to fadeColor.copy(alpha = 0.94f * rightEdgeAlpha),
-                                    1f to fadeColor.copy(alpha = rightEdgeAlpha),
+                                Brush.radialGradient(
+                                    0f to Color.Black.copy(alpha = 0.42f * rightEdgeAlpha),
+                                    0.72f to Color.Black.copy(alpha = 0.14f * rightEdgeAlpha),
+                                    1f to Color.Transparent,
                                 ),
                             )
                             .clickable { chipScope.launch { chipListState.animateScrollBy(220f) } },
+                        contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.92f * rightEdgeAlpha),
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(18.dp)
-                                .align(Alignment.CenterEnd),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -571,7 +601,7 @@ private fun HomeChipItem(
 }
 
 private val HOME_STICKY_HEADER_HEIGHT = 50.dp
-private val HOME_AVATAR_SIZE = 34.dp
+private val HOME_AVATAR_SIZE = 36.dp
 private val ChipShape = CircleShape
 private val CHIP_SPACING = 8.dp
 private const val CHIP_FILL_ALPHA = 0.12f
