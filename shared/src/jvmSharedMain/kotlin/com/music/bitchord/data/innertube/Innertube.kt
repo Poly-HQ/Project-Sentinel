@@ -95,7 +95,7 @@ object Innertube {
      * version moves every few days, and the one that matters is the one
      * [webRemixVersion] reports.
      */
-    private const val WEB_REMIX_VERSION = "1.20250101.01.00"
+    private const val WEB_REMIX_VERSION = "1.20260707.12.00"
     private const val WEB_REMIX_CLIENT_ID = "67"
 
     /**
@@ -563,6 +563,34 @@ object Innertube {
             params?.let { put("params", it) }
         }
 
+    suspend fun browseArtist(browseId: String): JsonObject {
+        val first = runCatching { browse(browseId) }
+        val firstBody = first.getOrNull()
+        if (firstBody != null && hasArtistPayload(firstBody)) return firstBody
+        if (cookie == null) {
+            ensureVisitorData(refresh = true)
+            val retried = runCatching { browse(browseId) }.getOrNull()
+            if (retried != null && hasArtistPayload(retried)) return retried
+        }
+        val mobile = runCatching { browseMobile(browseId) }.getOrNull()
+        if (mobile != null && hasArtistPayload(mobile)) return mobile
+        return first.getOrElse { throw it }
+    }
+
+    private fun hasArtistPayload(json: JsonObject): Boolean {
+        if (json["error"] != null) return false
+        val tabs = (json["contents"] as? JsonObject)
+            ?.get("singleColumnBrowseResultsRenderer")?.let { it as? JsonObject }
+            ?.get("tabs") as? JsonArray
+            ?: return false
+        val firstTab = tabs.firstOrNull() as? JsonObject ?: return false
+        val sectionContents = (firstTab["tabRenderer"] as? JsonObject)
+            ?.get("content")?.let { it as? JsonObject }
+            ?.get("sectionListRenderer")?.let { it as? JsonObject }
+            ?.get("contents") as? JsonArray
+        return !sectionContents.isNullOrEmpty()
+    }
+
     /**
      * The same page as [browse], asked as the Android Music client.
      *
@@ -900,7 +928,11 @@ object Innertube {
     suspend fun pingAtr(baseUrl: String, cpn: String): Int {
         // Playback can outlive the Activity that restored the session. Ensure
         // the selected profile's headers exist before this first history ping.
-        if (cookie != null) ensureSessionScope()
+        if (cookie != null) {
+            ensureSessionScope()
+        } else if (visitorData == null) {
+            ensureVisitorData()
+        }
         val session = scope
         return client.get(baseUrl) {
             parameter("cpn", cpn)
@@ -914,7 +946,11 @@ object Innertube {
         cpn: String,
         extras: HttpRequestBuilder.() -> Unit,
     ): Int {
-        if (cookie != null) ensureSessionScope()
+        if (cookie != null) {
+            ensureSessionScope()
+        } else if (visitorData == null) {
+            ensureVisitorData()
+        }
         val session = scope
         return client.get(baseUrl) {
             parameter("ver", "2")
@@ -1223,7 +1259,11 @@ object Innertube {
         // likes, playlists, account menus and all their continuations pass
         // through it. Waiting here makes restoration process-wide rather than
         // a special case implemented by whichever screen happened to open.
-        if (cookie != null) ensureSessionScope()
+        if (cookie != null) {
+            ensureSessionScope()
+        } else if (visitorData == null) {
+            ensureVisitorData()
+        }
         val session = scope
         val clientVersion = webRemixVersion
         val response = withRetry {
@@ -1302,7 +1342,8 @@ object Innertube {
         clientVersion: String = webRemixVersion,
         bodyExtras: JsonObjectBuilder.() -> Unit,
     ): JsonObject {
-        return withRetry {
+        if (visitorData == null) ensureVisitorData()
+        val response = withRetry {
             client.post("$MUSIC_BASE/$endpoint") {
                 contentType(ContentType.Application.Json)
                 parameter("prettyPrint", "false")
@@ -1314,7 +1355,6 @@ object Innertube {
                 header("Accept-Language", acceptLanguageHeader)
                 parameter("hl", currentLanguage)
                 visitorData?.let { header("X-Goog-Visitor-Id", it) }
-                // No Cookie / Authorization headers — anonymous request.
                 setBody(
                     buildJsonObject {
                         putJsonObject("context") {
@@ -1327,7 +1367,6 @@ object Innertube {
                             }
                             putJsonObject("user") {
                                 put("lockedSafetyMode", false)
-                                // No onBehalfOfUser — no account context.
                             }
                             putJsonObject("request") { put("useSsl", true) }
                         }
@@ -1336,6 +1375,11 @@ object Innertube {
                 )
             }.body<JsonObject>()
         }
+        if (visitorData == null) {
+            visitorData = response["responseContext"]?.jsonObject
+                ?.get("visitorData")?.jsonPrimitive?.content
+        }
+        return response
     }
 
     /** First string value under [key] anywhere in [element], depth-first. */

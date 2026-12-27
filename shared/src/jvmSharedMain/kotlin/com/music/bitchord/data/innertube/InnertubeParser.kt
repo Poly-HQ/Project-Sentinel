@@ -417,6 +417,9 @@ object InnertubeParser {
                 }
             }
         }
+        if (songs.isEmpty()) {
+            songs += collectSongsDeep(response).filterNot { it.isVideo }.take(20)
+        }
         return ArtistPage(
             songs, moreSongs, shelves,
             thumbnailUrl = artistThumbnail(header),

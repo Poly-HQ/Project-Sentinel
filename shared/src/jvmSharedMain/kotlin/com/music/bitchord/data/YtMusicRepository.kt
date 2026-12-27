@@ -1190,7 +1190,7 @@ object YtMusicRepository {
      * their complete discography.
      */
     suspend fun artistPage(browseId: String): Result<ArtistPage> = call("artist:$browseId") {
-        val page = InnertubeParser.parseArtistPage(Innertube.browse(browseId))
+        val page = InnertubeParser.parseArtistPage(Innertube.browseArtist(browseId))
         coroutineScope {
             val fullSongsDeferred = async {
                 page.moreSongsBrowseId?.let { playlistId ->
@@ -1228,7 +1228,7 @@ object YtMusicRepository {
      * shelf.
      */
     suspend fun artistLanding(browseId: String): Result<ArtistPage> = call("artistLanding:$browseId") {
-        InnertubeParser.parseArtistPage(Innertube.browse(browseId))
+        InnertubeParser.parseArtistPage(Innertube.browseArtist(browseId))
     }
 
     /**

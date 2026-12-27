@@ -11,6 +11,7 @@ import android.nfc.cardemulation.CardEmulation
 import android.nfc.tech.IsoDep
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -41,6 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -199,6 +202,12 @@ object NfcTapController {
     private var currentPositionMs: () -> Long = { 0L }
 
     @Volatile
+    private var lastKnownPositionMs: Long = 0L
+
+    @Volatile
+    private var lastKnownPositionAtMs: Long = 0L
+
+    @Volatile
     private var currentPlaying: Boolean = false
 
     @Volatile
@@ -242,6 +251,10 @@ object NfcTapController {
         currentSong = song
         currentPlaying = isPlaying
         currentPositionMs = positionProvider
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            lastKnownPositionMs = runCatching { positionProvider() }.getOrDefault(lastKnownPositionMs)
+            lastKnownPositionAtMs = SystemClock.elapsedRealtime()
+        }
         currentDetail = detail
         _playerSheetActive.value = playerOpen
         val activeArt = if (!playerOpen && detail != null) {
@@ -309,6 +322,7 @@ object NfcTapController {
             }
             return
         }
+        if (isoExchangeInFlight.get()) return
         val sending = isSendingMode()
         val override = _ui.value.roleOverride
         if (sending && override == NfcRoleOverride.AUTO) {
@@ -392,7 +406,7 @@ object NfcTapController {
         if (dualRoleJob?.isActive == true) return
         dualRoleJob = scope.launch(Dispatchers.Main) {
             while (isActive && activityActive && _ui.value.roleOverride == NfcRoleOverride.AUTO && isSendingMode()) {
-                val hceHoldMs = Random.nextLong(420L, 680L)
+                val hceHoldMs = Random.nextLong(520L, 860L)
                 delay(hceHoldMs)
                 if (!isActive || !activityActive || _ui.value.roleOverride != NfcRoleOverride.AUTO || !isSendingMode()) break
                 if (isoExchangeInFlight.get() || SystemClock.elapsedRealtime() < dualRolePausedUntilMs) {
@@ -406,7 +420,7 @@ object NfcTapController {
                 val hceComp = ComponentName(act, SentinelNfcHceService::class.java)
 
                 applyReaderMode(act, adapter, ce, force = true)
-                val pollMs = Random.nextLong(220L, 320L)
+                val pollMs = Random.nextLong(260L, 380L)
                 delay(pollMs)
 
                 while (isActive && (isoExchangeInFlight.get() || SystemClock.elapsedRealtime() < dualRolePausedUntilMs)) {
@@ -419,13 +433,45 @@ object NfcTapController {
         }
     }
 
-    fun prepareOutgoingPayload(context: Context): TapSharePayload {
+    private fun readCurrentPositionSync(): Long {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val pos = runCatching { currentPositionMs() }.getOrDefault(lastKnownPositionMs)
+            lastKnownPositionMs = pos
+            lastKnownPositionAtMs = SystemClock.elapsedRealtime()
+            return pos
+        }
+        val elapsed = if (currentPlaying && lastKnownPositionAtMs > 0L) {
+            (SystemClock.elapsedRealtime() - lastKnownPositionAtMs).coerceIn(0L, 60_000L)
+        } else 0L
+        return (lastKnownPositionMs + elapsed).coerceAtLeast(0L)
+    }
+
+    private suspend fun readCurrentPositionSuspend(): Long {
+        val pos = withTimeoutOrNull(350L) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { currentPositionMs() }.getOrNull()
+            }
+        }
+        if (pos != null) {
+            lastKnownPositionMs = pos
+            lastKnownPositionAtMs = SystemClock.elapsedRealtime()
+            return pos
+        }
+        return readCurrentPositionSync()
+    }
+
+    fun prepareOutgoingPayload(
+        context: Context,
+        resolvedPosMs: Long? = null,
+        includeTrackLanHost: Boolean = true,
+    ): TapSharePayload {
         val song = currentSong
         val detail = currentDetail
         val party = ListenTogether.state.value
         val sender = deviceDisplayName(context)
         val accentHex = toHex(accentColor)
         val secondaryHex = toHex(secondaryColor)
+        val safePosMs = (resolvedPosMs ?: readCurrentPositionSync()).coerceAtLeast(0L)
         if (party.inParty && !party.code.isNullOrBlank()) {
             return TapSharePayload(
                 mode = TapSharePayload.MODE_PARTY,
@@ -433,7 +479,7 @@ object NfcTapController {
                 title = song?.title.orEmpty(),
                 artist = song?.artist.orEmpty(),
                 artworkUrl = song?.thumbnailUrl.orEmpty(),
-                posMs = currentPositionMs(),
+                posMs = safePosMs,
                 playing = currentPlaying,
                 sentAtMs = System.currentTimeMillis(),
                 partyCode = party.code.orEmpty(),
@@ -479,14 +525,14 @@ object NfcTapController {
             )
         }
         if (song != null) {
-            val syncUrl = NfcTapSync.ensureHostSyncUrl().orEmpty()
+            val syncUrl = if (includeTrackLanHost) NfcTapSync.ensureHostSyncUrl().orEmpty() else ""
             return TapSharePayload(
                 mode = TapSharePayload.MODE_TRACK,
                 videoId = song.videoId,
                 title = song.title,
                 artist = song.artist,
                 artworkUrl = song.thumbnailUrl.orEmpty(),
-                posMs = currentPositionMs(),
+                posMs = safePosMs,
                 playing = currentPlaying,
                 sentAtMs = System.currentTimeMillis(),
                 lanSyncUrl = syncUrl,
@@ -704,13 +750,20 @@ object NfcTapController {
 
                 val shouldExchange = _ui.value.roleOverride == NfcRoleOverride.AUTO && isSendingMode()
                 if (shouldExchange) {
-                    val myPayload = prepareOutgoingPayload(context)
+                    val myPosMs = readCurrentPositionSuspend()
+                    val myPayload = prepareOutgoingPayload(
+                        context = context,
+                        resolvedPosMs = myPosMs,
+                        includeTrackLanHost = false,
+                    )
                     val myBytes = myPayload.toJsonBytes()
+                    val maxChunk = runCatching { (iso.maxTransceiveLength - 8).coerceIn(64, NfcTapProtocol.CHUNK_SIZE) }
+                        .getOrDefault(NfcTapProtocol.CHUNK_SIZE)
                     var pushedOk = true
                     var offset = 0
                     var idx = 0
                     while (offset < myBytes.size || idx == 0) {
-                        val end = minOf(offset + NfcTapProtocol.CHUNK_SIZE, myBytes.size)
+                        val end = minOf(offset + maxChunk, myBytes.size)
                         val slice = if (offset < end) myBytes.copyOfRange(offset, end) else ByteArray(0)
                         val hasMore = end < myBytes.size
                         val resp = iso.transceive(NfcTapProtocol.putPeerPayloadApdu(idx, hasMore, slice))
@@ -772,7 +825,7 @@ object NfcTapController {
                 )
                 _incoming.value = IncomingTapEvent(payload = peerPayload, isExchange = false)
             } catch (e: Throwable) {
-                Log.i(TAG, "NFC tag exchange ended: ${e.message}")
+                Log.w(TAG, "NFC tag exchange ended: ${e.javaClass.simpleName}: ${e.message}")
                 if (_warp.value.phase == NfcWarpPhase.CONTACT) {
                     _warp.update { it.copy(phase = NfcWarpPhase.IDLE) }
                 }

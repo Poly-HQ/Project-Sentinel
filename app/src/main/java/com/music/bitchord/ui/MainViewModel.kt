@@ -3289,6 +3289,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val state = when {
                 local != null -> local
                 resolved == BrowseType.ARTIST -> {
+                    val signedIn = Innertube.cookie != null
                     YtMusicRepository.artistPage(browseId).fold(
                         onSuccess = { page ->
                             sections = page.sections
@@ -3298,13 +3299,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             subscriberCountText = page.subscriberCountText
                             monthlyListenerCount = page.monthlyListenerCount
                             subscription = page.subscription
-                            if (page.songs.isEmpty()) {
-                                UiState.Error(text(R.string.no_tracks_here))
-                            } else {
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                            when {
+                                page.songs.isNotEmpty() -> UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                                page.sections.isNotEmpty() -> UiState.Success(emptyList())
+                                !signedIn -> UiState.Error(text(R.string.artist_sign_in_retry))
+                                else -> UiState.Error(text(R.string.no_tracks_here))
                             }
                         },
-                        onFailure = { UiState.Error(it.friendly()) },
+                        onFailure = { err ->
+                            val msg = when {
+                                err.isNetworkError() -> text(R.string.no_internet_connection)
+                                !signedIn -> text(R.string.artist_sign_in_retry)
+                                else -> err.friendly()
+                            }
+                            UiState.Error(msg)
+                        },
                     )
                 }
                 else -> {
@@ -4257,10 +4266,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         loadHome()
     }
 
+    private fun Throwable.isNetworkError(): Boolean =
+        this is java.net.UnknownHostException ||
+            this is java.net.ConnectException ||
+            message?.contains("resolve host", true) == true ||
+            message?.contains("Unable to resolve", true) == true
+
     private fun Throwable.friendly(): String = when {
-        message?.contains("resolve host", true) == true ||
-            message?.contains("Unable to resolve", true) == true -> text(R.string.no_internet_connection)
-        message?.contains("401") == true || message?.contains("403") == true ->
+        isNetworkError() -> text(R.string.no_internet_connection)
+        message?.contains("400") == true ||
+            message?.contains("401") == true ||
+            message?.contains("403") == true ||
+            message?.contains("429") == true ||
+            message?.contains("LOGIN_REQUIRED", true) == true ||
+            message?.contains("Sign in to confirm", true) == true ->
             text(R.string.youtube_request_rejected)
         else -> message ?: text(R.string.something_went_wrong)
     }

@@ -750,8 +750,7 @@ fun DetailScreen(
                         onSongSwipe = onSongSwipe,
                     )
                 } else if (isArtist) {
-                    // An artist's full song list would bury the album shelves, so
-                    // it pages sideways four at a time and stops at twenty.
+                    if (state.data.isNotEmpty()) {
                     item {
                         val top = state.data.take(MAX_ARTIST_SONGS)
                         val isCurrentRow = playingRowMatcher(top, currentSong)
@@ -786,6 +785,7 @@ fun DetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 } else {
                     // Every row on an album carries the same sleeve, which is
