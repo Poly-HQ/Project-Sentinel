@@ -533,7 +533,7 @@ class MainActivity : AppCompatActivity() {
                 // A measured constraint cannot be stale — it is the very width
                 // the split is about to be laid out in.
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    NfcGlowWarpContainer(showBanner = true) {
+                    NfcGlowWarpContainer(isRoot = true) {
                         BitChordApp(
                             darkTheme = darkTheme,
                             windowWidth = maxWidth,
@@ -2294,24 +2294,42 @@ private fun BitChordApp(
                             showNowPlaying = true
                         }
                         var waited = 0
-                        while (waited < 80) {
+                        while (waited < 90) {
                             if (session.currentMediaItem?.mediaId == payload.videoId &&
                                 session.playbackState == androidx.media3.common.Player.STATE_READY
                             ) break
-                            kotlinx.coroutines.delay(100L)
+                            kotlinx.coroutines.delay(80L)
                             waited++
                         }
-                        val targetPos = if (payload.playing) {
-                            (payload.posMs + (System.currentTimeMillis() - payload.sentAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+                        if (payload.lanSyncUrl.isNotBlank()) {
+                            runCatching { session.pause() }
+                            val meet = NfcTapSync.requestMeet(payload.videoId)
+                            if (meet != null) {
+                                lastRemotePlaying = meet.playing
+                                runCatching { session.seekTo(meet.meetPosMs) }
+                                if (meet.playing) {
+                                    val waitMs = (meet.meetAtServerMs - NfcTapSync.serverNowMs() - 35L).coerceIn(0L, 950L)
+                                    if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+                                    runCatching { session.play() }
+                                } else {
+                                    runCatching { session.pause() }
+                                }
+                                guestWasPlaying = meet.playing
+                            } else {
+                                runCatching {
+                                    session.seekTo(payload.posMs.coerceAtLeast(0L))
+                                    if (payload.playing) session.play() else session.pause()
+                                }
+                                guestWasPlaying = payload.playing
+                            }
                         } else {
-                            payload.posMs.coerceAtLeast(0L)
-                        }
-                        runCatching {
-                            session.seekTo(targetPos)
-                            if (payload.playing) session.play() else session.pause()
+                            runCatching {
+                                session.seekTo(payload.posMs.coerceAtLeast(0L))
+                                if (payload.playing) session.play() else session.pause()
+                            }
+                            guestWasPlaying = payload.playing
                         }
                         guestSyncArmed = true
-                        guestWasPlaying = payload.playing
                     }
                 }
             }
@@ -2348,7 +2366,7 @@ private fun BitChordApp(
                 session.play()
                 guestWasPlaying = true
             }
-            if (remote.playing && session.isPlaying && kotlin.math.abs(session.currentPosition - remote.livePosMs) > 650L) {
+            if (remote.playing && session.isPlaying && kotlin.math.abs(session.currentPosition - remote.livePosMs) > 240L) {
                 session.seekTo(remote.livePosMs)
             }
         }
@@ -5346,7 +5364,11 @@ private fun BitChordApp(
                     onDispose { }
                 }
                 val playerMenuHaze = remember { HazeState() }
-                NfcGlowWarpContainer(showBanner = true) {
+                DisposableEffect(Unit) {
+                    NfcTapController.setPlayerSheetActive(true)
+                    onDispose { NfcTapController.setPlayerSheetActive(false) }
+                }
+                NfcGlowWarpContainer(isRoot = false) {
                 Box(
                     Modifier
                         // Where the app is holding the player, if it is — see

@@ -73,6 +73,7 @@ import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.nfc.NfcTapController
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
@@ -612,10 +613,35 @@ fun MiniPlayer(
                 MiniPlayerPreviewRow(song = previousSong, modifier = Modifier.fillMaxWidth())
             }
         }
+        val nfcImpactId by NfcTapController.miniPlayerImpact.collectAsStateWithLifecycle()
+        val jellyScaleX = remember { Animatable(1f) }
+        val jellyScaleY = remember { Animatable(1f) }
+        val jellyDropPx = remember { Animatable(0f) }
+        LaunchedEffect(nfcImpactId) {
+            if (nfcImpactId > 0L) {
+                launch {
+                    jellyScaleX.snapTo(1.095f)
+                    jellyScaleX.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 400f))
+                }
+                launch {
+                    jellyScaleY.snapTo(0.85f)
+                    jellyScaleY.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 400f))
+                }
+                launch {
+                    jellyDropPx.snapTo(24f)
+                    jellyDropPx.animateTo(0f, spring(dampingRatio = 0.38f, stiffness = 400f))
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = offset }
+                .graphicsLayer {
+                    translationX = offset
+                    translationY = jellyDropPx.value
+                    scaleX = jellyScaleX.value
+                    scaleY = jellyScaleY.value
+                }
                 .then(mainCardSurfaceModifier)
                 .clickable(onClick = onExpand),
         ) {

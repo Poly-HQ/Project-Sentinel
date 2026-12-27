@@ -75,6 +75,20 @@ object NfcTapController {
     private val _warp = MutableStateFlow(NfcWarpState())
     val warp: StateFlow<NfcWarpState> = _warp.asStateFlow()
 
+    private val _playerSheetActive = MutableStateFlow(false)
+    val playerSheetActive: StateFlow<Boolean> = _playerSheetActive.asStateFlow()
+
+    private val _miniPlayerImpact = MutableStateFlow(0L)
+    val miniPlayerImpact: StateFlow<Long> = _miniPlayerImpact.asStateFlow()
+
+    fun setPlayerSheetActive(active: Boolean) {
+        _playerSheetActive.value = active
+    }
+
+    fun notifyMiniPlayerImpact() {
+        _miniPlayerImpact.value = System.nanoTime()
+    }
+
     private val _ui = MutableStateFlow(NfcUiState())
     val ui: StateFlow<NfcUiState> = _ui.asStateFlow()
 

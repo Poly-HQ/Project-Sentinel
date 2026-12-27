@@ -22,6 +22,7 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -44,6 +46,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 
 data class TapSyncSession(
@@ -63,13 +66,22 @@ data class RemoteTapSyncState(
     val livePosMs: Long,
 )
 
+data class MeetInstruction(
+    val videoId: String,
+    val meetPosMs: Long,
+    val meetAtServerMs: Long,
+    val playing: Boolean,
+)
+
 object NfcTapSync {
     private const val TAG = "SentinelNfcSync"
     private const val DEFAULT_PORT = 8766
     private const val TICK_MS = 850L
+    private const val MEET_LEAD_MS = 420L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hostSessions = CopyOnWriteArraySet<DefaultWebSocketServerSession>()
+    private val pongSamples = AtomicInteger(0)
 
     private val _session = MutableStateFlow(TapSyncSession())
     val session: StateFlow<TapSyncSession> = _session.asStateFlow()
@@ -86,6 +98,12 @@ object NfcTapSync {
     private var guestPingJob: Job? = null
 
     @Volatile
+    private var guestOpenDeferred: CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    private var pendingMeetDeferred: CompletableDeferred<MeetInstruction?>? = null
+
+    @Volatile
     private var clockOffsetMs: Long = 0L
 
     @Volatile
@@ -98,6 +116,8 @@ object NfcTapSync {
     fun detach() {
         playerProvider = null
     }
+
+    fun serverNowMs(): Long = System.currentTimeMillis() + clockOffsetMs
 
     fun ensureHostSyncUrl(peerName: String = ""): String? {
         val current = _session.value
@@ -133,6 +153,9 @@ object NfcTapSync {
         disconnectGuest()
         clockOffsetMs = 0L
         bestRttMs = Long.MAX_VALUE
+        pongSamples.set(0)
+        val openDef = CompletableDeferred<Boolean>()
+        guestOpenDeferred = openDef
         _session.value = TapSyncSession(
             active = true,
             isHost = false,
@@ -153,14 +176,15 @@ object NfcTapSync {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     Log.i(TAG, "Connected to LAN Tap-Sync host $wsUrl")
+                    openDef.complete(true)
                     guestPingJob?.cancel()
                     guestPingJob = scope.launch {
-                        repeat(4) {
+                        repeat(5) {
                             sendPing(webSocket)
-                            delay(250L)
+                            delay(90L)
                         }
                         while (isActive && _session.value.active && !_session.value.isHost) {
-                            delay(5_000L)
+                            delay(4_500L)
                             sendPing(webSocket)
                         }
                     }
@@ -174,10 +198,20 @@ object NfcTapSync {
                             val srv = json.optLong("s", 0L)
                             val now = System.currentTimeMillis()
                             val rtt = (now - sent).coerceAtLeast(0L)
-                            if (rtt <= bestRttMs + 20L) {
+                            if (rtt <= bestRttMs + 15L) {
                                 bestRttMs = minOf(bestRttMs, rtt)
                                 clockOffsetMs = srv - (sent + rtt / 2L)
                             }
+                            pongSamples.incrementAndGet()
+                        }
+                        "meet" -> {
+                            val instruction = MeetInstruction(
+                                videoId = json.optString("vid"),
+                                meetPosMs = json.optLong("meetPos", 0L).coerceAtLeast(0L),
+                                meetAtServerMs = json.optLong("meetAt", serverNowMs()),
+                                playing = json.optBoolean("pl", true),
+                            )
+                            pendingMeetDeferred?.complete(instruction)
                         }
                         "sync" -> {
                             val vid = json.optString("vid")
@@ -201,18 +235,43 @@ object NfcTapSync {
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Log.i(TAG, "Guest WS failure: ${t.message}")
+                    openDef.complete(false)
+                    pendingMeetDeferred?.complete(null)
                     if (_session.value.active && !_session.value.isHost) {
                         disconnectGuest()
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    openDef.complete(false)
+                    pendingMeetDeferred?.complete(null)
                     if (_session.value.active && !_session.value.isHost) {
                         disconnectGuest()
                     }
                 }
             },
         )
+    }
+
+    suspend fun requestMeet(videoId: String): MeetInstruction? {
+        val openDef = guestOpenDeferred ?: return null
+        val opened = withTimeoutOrNull(2_000L) { openDef.await() } ?: false
+        if (!opened) return null
+        val ws = guestSocket ?: return null
+        var waitClock = 0
+        while (pongSamples.get() < 2 && waitClock < 12) {
+            delay(45L)
+            waitClock++
+        }
+        val meetDef = CompletableDeferred<MeetInstruction?>()
+        pendingMeetDeferred = meetDef
+        val req = JSONObject()
+            .put("t", "ready")
+            .put("vid", videoId)
+            .toString()
+        val sent = runCatching { ws.send(req) }.getOrDefault(false)
+        if (!sent) return null
+        return withTimeoutOrNull(1_600L) { meetDef.await() }
     }
 
     fun disconnect() {
@@ -249,6 +308,10 @@ object NfcTapSync {
     private fun disconnectGuest() {
         guestPingJob?.cancel()
         guestPingJob = null
+        guestOpenDeferred?.complete(false)
+        guestOpenDeferred = null
+        pendingMeetDeferred?.complete(null)
+        pendingMeetDeferred = null
         runCatching { guestSocket?.close(1000, "done") }
         guestSocket = null
         _remoteState.value = null
@@ -271,13 +334,18 @@ object NfcTapSync {
                     for (frame in incoming) {
                         if (frame is Frame.Text) {
                             val json = runCatching { JSONObject(frame.readText()) }.getOrNull()
-                            if (json?.optString("t") == "ping") {
-                                val pong = JSONObject()
-                                    .put("t", "pong")
-                                    .put("c", json.optLong("c", 0L))
-                                    .put("s", System.currentTimeMillis())
-                                    .toString()
-                                send(Frame.Text(pong))
+                            when (json?.optString("t")) {
+                                "ping" -> {
+                                    val pong = JSONObject()
+                                        .put("t", "pong")
+                                        .put("c", json.optLong("c", 0L))
+                                        .put("s", System.currentTimeMillis())
+                                        .toString()
+                                    send(Frame.Text(pong))
+                                }
+                                "ready" -> {
+                                    buildHostMeetJson(MEET_LEAD_MS)?.let { send(Frame.Text(it)) }
+                                }
                             }
                         } else if (frame is Frame.Close) break
                     }
@@ -307,6 +375,24 @@ object NfcTapSync {
                 delay(TICK_MS)
             }
         }
+    }
+
+    private suspend fun buildHostMeetJson(leadMs: Long): String? = withContext(Dispatchers.Main.immediate) {
+        val p = playerProvider?.invoke() ?: return@withContext null
+        val item = p.currentMediaItem ?: return@withContext null
+        val song = item.toSong()
+        val now = System.currentTimeMillis()
+        val playing = p.isPlaying
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val safeLead = leadMs.coerceIn(180L, 900L)
+        val meetPos = if (playing) pos + safeLead else pos
+        JSONObject()
+            .put("t", "meet")
+            .put("vid", song.videoId)
+            .put("meetPos", meetPos)
+            .put("meetAt", now + safeLead)
+            .put("pl", playing)
+            .toString()
     }
 
     private suspend fun buildHostSyncJson(): String? = withContext(Dispatchers.Main.immediate) {
