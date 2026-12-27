@@ -312,6 +312,7 @@ fun SettingsScreen(
     val hideVolumeBar by AppSettings.hideVolumeBar.collectAsStateWithLifecycle()
     val hidePlayerHandle by AppSettings.hidePlayerHandle.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
+    val hideStatusBarAppWide by AppSettings.hideStatusBarAppWide.collectAsStateWithLifecycle()
     val hideSongStatus by AppSettings.hideSongStatus.collectAsStateWithLifecycle()
     val autoPlayOnBluetoothConnection by AppSettings.autoPlayOnBluetoothConnection.collectAsStateWithLifecycle()
     val showQueueHistory by AppSettings.showQueueHistory.collectAsStateWithLifecycle()
@@ -1991,20 +1992,36 @@ fun SettingsScreen(
                     onClick = { AppSettings.setKeepScreenOn(!keepScreenOn) },
                 )
             }
-            val hideStatusBarTitle = stringResource(R.string.hide_status_bar_in_player)
-            row(hideStatusBarTitle, "status bar", "immersive", "fullscreen", "player") {
+            row("Hide status bar", "status bar", "immersive", "fullscreen", "top bar", "notch") {
                 SettingsRow(
                     icon = SfIcons.WebAssetOff,
-                    title = hideStatusBarTitle,
-                    subtitle = stringResource(R.string.hide_status_bar_in_player_subtitle),
+                    title = "Hide status bar",
+                    subtitle = "Hide time, notifications and battery across the app (swipe down to peek)",
                     trailing = {
                         IosSwitch(
-                            checked = hideStatusBarInPlayer,
-                            onCheckedChange = AppSettings::setHideStatusBarInPlayer,
+                            checked = hideStatusBarAppWide,
+                            onCheckedChange = AppSettings::setHideStatusBarAppWide,
                         )
                     },
-                    onClick = { AppSettings.setHideStatusBarInPlayer(!hideStatusBarInPlayer) },
+                    onClick = { AppSettings.setHideStatusBarAppWide(!hideStatusBarAppWide) },
                 )
+            }
+            if (!hideStatusBarAppWide) {
+                val hideStatusBarTitle = stringResource(R.string.hide_status_bar_in_player)
+                row(hideStatusBarTitle, "status bar", "immersive", "fullscreen", "player") {
+                    SettingsRow(
+                        icon = SfIcons.WebAssetOff,
+                        title = hideStatusBarTitle,
+                        subtitle = stringResource(R.string.hide_status_bar_in_player_subtitle),
+                        trailing = {
+                            IosSwitch(
+                                checked = hideStatusBarInPlayer,
+                                onCheckedChange = AppSettings::setHideStatusBarInPlayer,
+                            )
+                        },
+                        onClick = { AppSettings.setHideStatusBarInPlayer(!hideStatusBarInPlayer) },
+                    )
+                }
             }
             val showQueueHistoryTitle = stringResource(R.string.show_queue_history)
             row(showQueueHistoryTitle, "player", "queue", "history", "previously played") {

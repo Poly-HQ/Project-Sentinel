@@ -21,6 +21,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.music.bitchord.ui.theme.HideStatusBar
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.animation.AnimatedContent
@@ -489,6 +493,8 @@ class MainActivity : AppCompatActivity() {
                 ThemeMode.DARK -> true
             }
             BitChordTheme(darkTheme = darkTheme, font = appFont) {
+                val hideStatusBarAppWide by AppSettings.hideStatusBarAppWide.collectAsStateWithLifecycle()
+                HideStatusBar(hideStatusBarAppWide)
                 val prismalGlassSetting by AppSettings.prismalGlass.collectAsStateWithLifecycle()
                 val reduceDynamicBlurRoot by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
                 val prismalGlassActive = prismalGlassSetting && PrismalGlass.isSupported() && !reduceDynamicBlurRoot
@@ -537,6 +543,15 @@ class MainActivity : AppCompatActivity() {
      * remote-volume panel; in the background the session takes them. A sheet
      * in a window of its own asks the same through [DacVolumeKeys].
      */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && AppSettings.hideStatusBarAppWide.value) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         handleDacVolumeKey(event) || super.dispatchKeyEvent(event)
 
