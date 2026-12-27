@@ -25,6 +25,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.music.bitchord.ui.theme.HideStatusBar
+import com.music.bitchord.nfc.NfcGlowWarpContainer
+import com.music.bitchord.nfc.NfcTapController
+import com.music.bitchord.nfc.NfcTapSync
+import com.music.bitchord.nfc.TapSharePayload
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.animation.AnimatedContent
@@ -500,14 +504,18 @@ class MainActivity : AppCompatActivity() {
                 val reduceDynamicBlurRoot by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
                 val prismalGlassActive = prismalGlassSetting && PrismalGlass.isSupported() && !reduceDynamicBlurRoot
                 val windowBackground = MaterialTheme.colorScheme.background
-                val prismalBackdrop = rememberPrismalGlassLayer(
-                    onDraw = remember(windowBackground) {
-                        {
-                            drawRect(windowBackground)
-                            drawContent()
-                        }
-                    },
-                )
+                val prismalBackdrop = if (prismalGlassActive) {
+                    rememberPrismalGlassLayer(
+                        onDraw = remember(windowBackground) {
+                            {
+                                drawRect(windowBackground)
+                                drawContent()
+                            }
+                        },
+                    )
+                } else {
+                    null
+                }
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides iosOverscrollFactory,
                     LocalPrismalGlassEnabled provides prismalGlassActive,
@@ -525,11 +533,13 @@ class MainActivity : AppCompatActivity() {
                 // A measured constraint cannot be stale — it is the very width
                 // the split is about to be laid out in.
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    BitChordApp(
-                        darkTheme = darkTheme,
-                        windowWidth = maxWidth,
-                        windowHeight = maxHeight,
-                    )
+                    NfcGlowWarpContainer(showBanner = true) {
+                        BitChordApp(
+                            darkTheme = darkTheme,
+                            windowWidth = maxWidth,
+                            windowHeight = maxHeight,
+                        )
+                    }
                 }
                 }
             }
@@ -581,6 +591,16 @@ class MainActivity : AppCompatActivity() {
      * running a second tap on the widget does not rebuild anything — it arrives
      * here, and [onCreate] never runs again.
      */
+    override fun onResume() {
+        super.onResume()
+        NfcTapController.syncReaderMode(this, active = true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NfcTapController.syncReaderMode(this, active = false)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Replaces what getIntent() returns, so the extra this consumes is the
@@ -2169,6 +2189,116 @@ private fun BitChordApp(
             }
         }
         MusicLink.handled()
+    }
+
+    val nfcUi by NfcTapController.ui.collectAsStateWithLifecycle()
+    val nfcIncoming by NfcTapController.incoming.collectAsStateWithLifecycle()
+    val nfcRemoteSync by NfcTapSync.remoteState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(
+        player.song?.videoId,
+        player.song?.thumbnailUrl,
+        player.isPlaying,
+        detailStack.lastOrNull()?.browseId,
+        nfcUi.roleOverride,
+    ) {
+        NfcTapController.updateContext(
+            context = context,
+            song = player.song,
+            isPlaying = player.isPlaying,
+            positionProvider = { controller?.currentPosition ?: 0L },
+            detail = detailStack.lastOrNull(),
+        )
+        (context as? android.app.Activity)?.let { act ->
+            NfcTapController.syncReaderMode(act, active = true)
+        }
+    }
+
+    LaunchedEffect(nfcIncoming, controller) {
+        val payload = nfcIncoming ?: return@LaunchedEffect
+        val session = controller ?: return@LaunchedEffect
+        NfcTapController.consumeIncoming()
+        when (payload.mode) {
+            TapSharePayload.MODE_PARTY -> {
+                if (payload.partyCode.isNotBlank()) {
+                    ListenTogether.joinParty(payload.partyCode)
+                    showNowPlaying = true
+                }
+            }
+            TapSharePayload.MODE_DETAIL -> {
+                if (payload.browseId.isNotBlank()) {
+                    dismissPlayer()
+                    viewModel.openDetail(
+                        browseId = payload.browseId,
+                        title = payload.browseTitle,
+                        subtitle = payload.browseSubtitle,
+                        thumbnailUrl = payload.artworkUrl.ifBlank { null },
+                        type = NfcTapController.parseBrowseType(payload.browseType),
+                    )
+                }
+            }
+            else -> {
+                if (payload.videoId.isNotBlank()) {
+                    val song = YtMusicRepository.trackLinks(payload.videoId).getOrNull()
+                        ?: Song(
+                            videoId = payload.videoId,
+                            title = payload.title.ifBlank { "Shared Track" },
+                            artist = payload.artist,
+                            thumbnailUrl = payload.artworkUrl.ifBlank { null },
+                        )
+                    val peer = payload.senderName.ifBlank { "Nearby" }
+                    playRadio(song, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId))
+                    showNowPlaying = true
+                    if (payload.lanSyncUrl.isNotBlank()) {
+                        NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
+                    }
+                    var waited = 0
+                    while (waited < 60) {
+                        if (session.currentMediaItem?.mediaId == payload.videoId &&
+                            session.playbackState == androidx.media3.common.Player.STATE_READY
+                        ) break
+                        kotlinx.coroutines.delay(100L)
+                        waited++
+                    }
+                    val targetPos = if (payload.playing) {
+                        (payload.posMs + (System.currentTimeMillis() - payload.sentAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+                    } else {
+                        payload.posMs.coerceAtLeast(0L)
+                    }
+                    runCatching {
+                        session.seekTo(targetPos)
+                        if (payload.playing) session.play() else session.pause()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(nfcRemoteSync, controller) {
+        val remote = nfcRemoteSync ?: return@LaunchedEffect
+        val session = controller ?: return@LaunchedEffect
+        val syncState = NfcTapSync.session.value
+        if (!syncState.active || syncState.isHost) return@LaunchedEffect
+        val currentId = session.currentMediaItem?.mediaId
+        if (remote.videoId.isNotBlank() && remote.videoId != currentId) {
+            val song = YtMusicRepository.trackLinks(remote.videoId).getOrNull()
+                ?: Song(
+                    videoId = remote.videoId,
+                    title = remote.title.ifBlank { "Synced Track" },
+                    artist = remote.artist,
+                    thumbnailUrl = remote.artworkUrl.ifBlank { null },
+                )
+            val peer = syncState.peerName.ifBlank { "Nearby" }
+            playRadio(song, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId))
+            return@LaunchedEffect
+        }
+        if (session.playbackState == androidx.media3.common.Player.STATE_READY) {
+            if (remote.playing && !session.isPlaying) session.play()
+            else if (!remote.playing && session.isPlaying) session.pause()
+            if (kotlin.math.abs(session.currentPosition - remote.livePosMs) > 650L) {
+                session.seekTo(remote.livePosMs)
+            }
+        }
     }
 
     // ---- Album / playlist menu ----
@@ -5163,6 +5293,7 @@ private fun BitChordApp(
                     onDispose { }
                 }
                 val playerMenuHaze = remember { HazeState() }
+                NfcGlowWarpContainer(showBanner = true) {
                 Box(
                     Modifier
                         // Where the app is holding the player, if it is — see
@@ -5249,6 +5380,7 @@ private fun BitChordApp(
                     ) { song ->
                         songMenuBody(song)
                     }
+                }
                 }
             }
         }

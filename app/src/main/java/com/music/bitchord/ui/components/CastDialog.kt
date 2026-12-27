@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
@@ -58,6 +59,9 @@ import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.DiscoveredTv
 import com.music.bitchord.playback.cast.TvCastState
 import com.music.bitchord.playback.cast.TvKaraokeServer
+import com.music.bitchord.nfc.NfcRoleOverride
+import com.music.bitchord.nfc.NfcTapController
+import com.music.bitchord.nfc.NfcTapSync
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
@@ -73,6 +77,8 @@ fun CastDialog(
     val scope = rememberCoroutineScope()
     val cast by CastController.state.collectAsStateWithLifecycle()
     val tvState by TvKaraokeServer.state.collectAsStateWithLifecycle()
+    val nfcUi by NfcTapController.ui.collectAsStateWithLifecycle()
+    val tapSync by NfcTapSync.session.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     var picked by remember { mutableStateOf(false) }
 
@@ -96,6 +102,31 @@ fun CastDialog(
         modifier = modifier,
     ) {
         Column(Modifier.fillMaxWidth()) {
+            PipelineRule(Modifier)
+            NfcTapShareSection(
+                supported = nfcUi.supported,
+                enabled = nfcUi.enabled,
+                effectiveSending = nfcUi.effectiveSending,
+                roleOverride = nfcUi.roleOverride,
+                syncActive = tapSync.active,
+                syncPeerName = tapSync.peerName,
+                syncIsHost = tapSync.isHost,
+                onSelectRole = { role ->
+                    haptics.play(Haptic.Select)
+                    NfcTapController.setRoleOverride(context, role)
+                    (context as? android.app.Activity)?.let { NfcTapController.syncReaderMode(it, active = true) }
+                },
+                onPreviewWarp = {
+                    haptics.play(Haptic.Select)
+                    NfcTapController.triggerPreviewWarp(context)
+                    onDismiss()
+                },
+                onLeaveSync = {
+                    haptics.play(Haptic.Select)
+                    NfcTapSync.disconnect()
+                    NfcTapController.dismissBanner()
+                },
+            )
             PipelineRule(Modifier)
             TvKaraokeSection(
                 state = tvState,
@@ -162,6 +193,128 @@ fun CastDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun NfcTapShareSection(
+    supported: Boolean,
+    enabled: Boolean,
+    effectiveSending: Boolean,
+    roleOverride: NfcRoleOverride,
+    syncActive: Boolean,
+    syncPeerName: String,
+    syncIsHost: Boolean,
+    onSelectRole: (NfcRoleOverride) -> Unit,
+    onPreviewWarp: () -> Unit,
+    onLeaveSync: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Nfc,
+                    contentDescription = null,
+                    tint = when {
+                        syncActive -> Color(0xFF4ADE80)
+                        supported && enabled -> Color(0xFFC084FC)
+                        else -> Color.White.copy(alpha = 0.5f)
+                    },
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "NFC Tap-to-Share",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.W600,
+                    ),
+                    color = Color.White,
+                )
+                Text(
+                    text = when {
+                        syncActive -> {
+                            val peer = syncPeerName.ifBlank { "Nearby phone" }
+                            if (syncIsHost) "Syncing live with $peer" else "Listening with $peer"
+                        }
+                        !supported -> "NFC hardware not detected"
+                        !enabled -> "Turn on NFC in system settings"
+                        effectiveSending -> "Touch phones top-to-top • Sharing"
+                        else -> "Touch phones top-to-top • Receiving"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = Color.White.copy(alpha = 0.62f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (syncActive) Color(0xFFFF6B63).copy(alpha = 0.18f) else Color(0xFFA855F7).copy(alpha = 0.22f))
+                    .clickable(onClick = if (syncActive) onLeaveSync else onPreviewWarp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = if (syncActive) "Leave" else "Preview",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.W600,
+                    ),
+                    color = if (syncActive) Color(0xFFFF837C) else Color(0xFFE9D5FF),
+                )
+            }
+        }
+        if (supported) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                NfcRolePill("Auto", roleOverride == NfcRoleOverride.AUTO, { onSelectRole(NfcRoleOverride.AUTO) }, Modifier.weight(1f))
+                NfcRolePill("Share", roleOverride == NfcRoleOverride.SEND, { onSelectRole(NfcRoleOverride.SEND) }, Modifier.weight(1f))
+                NfcRolePill("Receive", roleOverride == NfcRoleOverride.RECEIVE, { onSelectRole(NfcRoleOverride.RECEIVE) }, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun NfcRolePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.W600 else FontWeight.Normal,
+            ),
+            color = Color.White.copy(alpha = if (selected) 1f else 0.6f),
+        )
     }
 }
 

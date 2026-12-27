@@ -85,6 +85,7 @@ import com.music.bitchord.playback.audio.SentinelDspNative
 import com.music.bitchord.playback.karaoke.KaraokeFft
 import com.music.bitchord.playback.cast.CastController
 import com.music.bitchord.playback.cast.TvKaraokeServer
+import com.music.bitchord.nfc.NfcTapSync
 import com.music.bitchord.playback.cast.CastPlayback
 import com.music.bitchord.playback.cast.CastSink
 import com.music.bitchord.playback.cast.RemoteSpeaker
@@ -2401,6 +2402,7 @@ class PlaybackService : MediaLibraryService() {
             cancelCrossfade = { crossfade?.onSkipRequested() },
             onSilenceHaptics = { if (::musicHaptics.isInitialized) musicHaptics.flushPending() },
         )
+        NfcTapSync.attach(playerProvider = { player })
     }
 
     /**
@@ -9419,6 +9421,7 @@ class PlaybackService : MediaLibraryService() {
         // stop, and the next one picks the session up where it was.
         CastController.detach(castPlayback)
         TvKaraokeServer.detach()
+        NfcTapSync.detach()
         castPlayback.release()
         closeAudioEffectSession()
         bluetoothTracker.stop()
