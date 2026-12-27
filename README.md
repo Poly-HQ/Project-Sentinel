@@ -2,6 +2,10 @@
 
 <br/>
 
+<img src="assets/sentinel-banner.gif" alt="Project Sentinel Banner" width="800" />
+
+<br/><br/>
+
 <img src="Logo.png" alt="Project Sentinel app icon" width="160" />
 
 # Project Sentinel
