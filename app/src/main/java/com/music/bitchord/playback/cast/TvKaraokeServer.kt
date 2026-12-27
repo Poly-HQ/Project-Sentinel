@@ -105,6 +105,8 @@ object TvKaraokeServer {
     @Volatile
     private var currentArtworkUrl: String = ""
 
+    private val DEFAULT_PALETTE = listOf("#5c3dff", "#1e2a78", "#3b185f", "#0d1326")
+
     @Volatile
     private var latestStateJson: String = emptyStateJson()
 
@@ -119,8 +121,6 @@ object TvKaraokeServer {
 
     @Volatile
     private var cachedLyrics: List<LyricLine> = emptyList()
-
-    private val DEFAULT_PALETTE = listOf("#5c3dff", "#1e2a78", "#3b185f", "#0d1326")
 
     fun attach(
         context: Context,
