@@ -559,7 +559,7 @@ object AppSettings {
     val effectiveHideStatusBarInPlayer = MutableStateFlow(false)
 
     private fun syncEffectiveHideStatusBarInPlayer() {
-        effectiveHideStatusBarInPlayer.value = hideStatusBarInPlayer.value && !hideStatusBarAppWide.value
+        effectiveHideStatusBarInPlayer.value = hideStatusBarInPlayer.value || hideStatusBarAppWide.value
     }
 
     /** Hides the "Playing from" / "Played by" caption at the top of the main player. */

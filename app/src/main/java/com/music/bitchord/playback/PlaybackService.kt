@@ -84,6 +84,7 @@ import com.music.bitchord.playback.audio.DspChain
 import com.music.bitchord.playback.audio.SentinelDspNative
 import com.music.bitchord.playback.karaoke.KaraokeFft
 import com.music.bitchord.playback.cast.CastController
+import com.music.bitchord.playback.cast.TvKaraokeServer
 import com.music.bitchord.playback.cast.CastPlayback
 import com.music.bitchord.playback.cast.CastSink
 import com.music.bitchord.playback.cast.RemoteSpeaker
@@ -2392,6 +2393,11 @@ class PlaybackService : MediaLibraryService() {
         // whose queue is already restored.
         CastController.ensureStarted(this)
         CastController.attach(castPlayback)
+        TvKaraokeServer.attach(
+            context = this,
+            playerProvider = { player },
+            resolveStream = ::resolveForCast,
+        )
     }
 
     /**
@@ -9409,6 +9415,7 @@ class PlaybackService : MediaLibraryService() {
         // service that idles out while casting is not the listener choosing to
         // stop, and the next one picks the session up where it was.
         CastController.detach(castPlayback)
+        TvKaraokeServer.detach()
         castPlayback.release()
         closeAudioEffectSession()
         bluetoothTracker.stop()

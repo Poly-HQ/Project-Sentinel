@@ -5139,6 +5139,8 @@ private fun BitChordApp(
                 // exit animation with the artwork still drawn in it.
                 properties = ModalBottomSheetProperties(shouldDismissOnBackPress = reducePlayerMotion),
             ) {
+                val hideStatusBarSheet by AppSettings.hideStatusBarAppWide.collectAsStateWithLifecycle()
+                HideStatusBar(hideStatusBarSheet)
                 val playerView = LocalView.current
                 DisposableEffect(playerView, keepScreenOn) {
                     playerView.keepScreenOn = keepScreenOn
@@ -5283,6 +5285,8 @@ private fun BitChordApp(
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = MaterialTheme.colorScheme.background,
                 ) {
+                    val hideStatusBarSheet by AppSettings.hideStatusBarAppWide.collectAsStateWithLifecycle()
+                    HideStatusBar(hideStatusBarSheet)
                     ReplayShareSheet(
                         summary = summary,
                         holder = account?.name.orEmpty(),
@@ -5810,6 +5814,8 @@ private fun BitChordApp(
                     onDismissRequest = { browseActions = null },
                     containerColor = MaterialTheme.colorScheme.background,
                 ) {
+                    val hideStatusBarSheet by AppSettings.hideStatusBarAppWide.collectAsStateWithLifecycle()
+                    HideStatusBar(hideStatusBarSheet)
                     browseMenuBody(target)
                 }
             }

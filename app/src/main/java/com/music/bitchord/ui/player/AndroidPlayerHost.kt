@@ -32,6 +32,7 @@ import com.music.bitchord.playback.AutoMixVisualFeed
 import com.music.bitchord.playback.audio.bitperfect.BitPerfectOutput
 import com.music.bitchord.playback.audio.bitperfect.DacVolume
 import com.music.bitchord.playback.cast.CastController
+import com.music.bitchord.playback.cast.TvKaraokeServer
 import com.music.bitchord.ui.components.backdrop.backdrops.SnapshotBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.rememberSnapshotBackdrop
 import com.music.bitchord.ui.components.backdrop.backdrops.snapshotBackdropSource
@@ -292,9 +293,13 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
     override val castState: StateFlow<CastUi> by lazy {
         CastController.ensureStarted(app)
-        CastController.state
-            .map { CastUi(supported = it.supported, connectedName = it.connectedName, connecting = it.connecting) }
-            .stateIn(scope, SharingStarted.Eagerly, CastUi())
+        combine(CastController.state, TvKaraokeServer.state) { gcast, tv ->
+            CastUi(
+                supported = true,
+                connectedName = gcast.connectedName ?: if (tv.active) (tv.connectedTvName ?: "TV Karaoke") else null,
+                connecting = gcast.connecting || tv.launchingTvId != null,
+            )
+        }.stateIn(scope, SharingStarted.Eagerly, CastUi(supported = true))
     }
 
     @Composable
