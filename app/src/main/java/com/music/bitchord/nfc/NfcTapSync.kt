@@ -431,6 +431,7 @@ object NfcTapSync {
             return true
         }
         val remaining = meet.meetAtHostElapsedMs - hostNowMs()
+        Log.i(TAG, "meet pos=${meet.meetPosMs} remaining=${remaining}ms offset=${clockOffsetMs} calibrated=$clockCalibrated")
         if (remaining > 14L) {
             delay((remaining - 8L).coerceAtMost(950L))
             while (hostNowMs() < meet.meetAtHostElapsedMs) {
@@ -491,6 +492,7 @@ object NfcTapSync {
                         }
                         val absDrift = abs(smoothedDrift)
                         val now = SystemClock.elapsedRealtime()
+                        Log.i(TAG, "drift raw=${rawDrift.toLong()}ms smooth=${smoothedDrift.toLong()}ms speed=$lastAppliedSpeed")
                         when {
                             absDrift > DRIFT_HARD_SEEK_MS -> {
                                 if (now >= seekCooldownUntil && ++hardStrikes >= 2) {
