@@ -93,7 +93,6 @@ fun NfcGlowWarpContainer(
     content: @Composable () -> Unit,
 ) {
     val warp by NfcTapController.warp.collectAsStateWithLifecycle()
-    val syncSession by NfcTapSync.session.collectAsStateWithLifecycle()
     val timeline = remember { Animatable(0f) }
     val contactGlow by animateFloatAsState(
         targetValue = if (warp.phase == NfcWarpPhase.CONTACT) 1f else 0f,
@@ -367,95 +366,6 @@ fun NfcGlowWarpContainer(
                     alpha = alpha,
                     blurPx = blurPx,
                 )
-            }
-        }
-
-        if (showBanner) {
-            val pillTitle = warp.bannerTitle ?: if (syncSession.active) {
-                val peer = syncSession.peerName.ifBlank { "Nearby phone" }
-                if (syncSession.isHost) "Live Tap-Sync • $peer" else "Listening with $peer"
-            } else null
-            val pillSub = warp.bannerSubtitle ?: if (syncSession.active) {
-                if (syncSession.isHost) "${syncSession.connectedPeers} connected on Wi-Fi" else "Synced in real time"
-            } else null
-
-            AnimatedVisibility(
-                visible = !pillTitle.isNullOrBlank(),
-                enter = fadeIn(tween(240)) + slideInVertically(
-                    animationSpec = spring(stiffness = 320f, dampingRatio = 0.85f),
-                    initialOffsetY = { -it },
-                ),
-                exit = fadeOut(tween(200)) + slideOutVertically(
-                    animationSpec = tween(220),
-                    targetOffsetY = { -it },
-                ),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xE60D0D12))
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
-                        .clickable {
-                            if (!syncSession.active) NfcTapController.dismissBanner()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (syncSession.active) Color(0xFF4ADE80) else Color.White),
-                    )
-                    Column(Modifier.weight(1f, fill = false)) {
-                        Text(
-                            text = pillTitle.orEmpty(),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.W600,
-                            ),
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!pillSub.isNullOrBlank()) {
-                            Text(
-                                text = pillSub,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                color = Color.White.copy(alpha = 0.68f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (syncSession.active || warp.showLeaveSync) {
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .clickable {
-                                    NfcTapSync.disconnect()
-                                    NfcTapController.dismissBanner()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = "Leave",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.W600,
-                                ),
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
             }
         }
     }

@@ -2218,6 +2218,35 @@ private fun BitChordApp(
     }
 
     var lastSyncedVideoId by remember { mutableStateOf<String?>(null) }
+    var guestSyncArmed by remember { mutableStateOf(false) }
+    var guestWasPlaying by remember { mutableStateOf(false) }
+    var lastRemotePlaying by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(player.isPlaying, player.song?.videoId) {
+        val syncState = NfcTapSync.session.value
+        if (!syncState.active || syncState.isHost) {
+            guestSyncArmed = false
+            guestWasPlaying = false
+            lastRemotePlaying = null
+            return@LaunchedEffect
+        }
+        if (guestSyncArmed) {
+            val activeVid = player.song?.videoId
+            if (activeVid != null && lastSyncedVideoId != null && activeVid != lastSyncedVideoId) {
+                NfcTapSync.disconnect()
+                guestSyncArmed = false
+                guestWasPlaying = false
+                return@LaunchedEffect
+            }
+            if (player.isPlaying) {
+                guestWasPlaying = true
+            } else if (guestWasPlaying && lastRemotePlaying != false) {
+                NfcTapSync.disconnect()
+                guestSyncArmed = false
+                guestWasPlaying = false
+            }
+        }
+    }
 
     LaunchedEffect(nfcIncoming, controller) {
         val payload = nfcIncoming ?: return@LaunchedEffect
@@ -2252,6 +2281,9 @@ private fun BitChordApp(
                             thumbnailUrl = payload.artworkUrl.ifBlank { null },
                         )
                         val peer = payload.senderName.ifBlank { "Nearby" }
+                        guestSyncArmed = false
+                        guestWasPlaying = false
+                        lastRemotePlaying = payload.playing
                         lastSyncedVideoId = payload.videoId
                         playRadio(quickSong, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId))
                         if (payload.lanSyncUrl.isNotBlank()) {
@@ -2278,6 +2310,8 @@ private fun BitChordApp(
                             session.seekTo(targetPos)
                             if (payload.playing) session.play() else session.pause()
                         }
+                        guestSyncArmed = true
+                        guestWasPlaying = payload.playing
                     }
                 }
             }
@@ -2289,8 +2323,12 @@ private fun BitChordApp(
         val session = controller ?: return@LaunchedEffect
         val syncState = NfcTapSync.session.value
         if (!syncState.active || syncState.isHost) return@LaunchedEffect
+        val prevRemotePlaying = lastRemotePlaying
+        lastRemotePlaying = remote.playing
         val currentId = session.currentMediaItem?.mediaId
         if (remote.videoId.isNotBlank() && remote.videoId != currentId && remote.videoId != lastSyncedVideoId) {
+            guestSyncArmed = false
+            guestWasPlaying = false
             lastSyncedVideoId = remote.videoId
             val song = Song(
                 videoId = remote.videoId,
@@ -2303,9 +2341,14 @@ private fun BitChordApp(
             return@LaunchedEffect
         }
         if (currentId == remote.videoId && session.playbackState == androidx.media3.common.Player.STATE_READY) {
-            if (remote.playing && !session.isPlaying) session.play()
-            else if (!remote.playing && session.isPlaying) session.pause()
-            if (kotlin.math.abs(session.currentPosition - remote.livePosMs) > 650L) {
+            if (prevRemotePlaying == true && !remote.playing && session.isPlaying) {
+                session.pause()
+                guestWasPlaying = false
+            } else if (prevRemotePlaying == false && remote.playing && !session.isPlaying) {
+                session.play()
+                guestWasPlaying = true
+            }
+            if (remote.playing && session.isPlaying && kotlin.math.abs(session.currentPosition - remote.livePosMs) > 650L) {
                 session.seekTo(remote.livePosMs)
             }
         }
