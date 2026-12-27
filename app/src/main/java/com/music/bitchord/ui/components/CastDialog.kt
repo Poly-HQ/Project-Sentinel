@@ -108,13 +108,14 @@ fun CastDialog(
                 enabled = nfcUi.enabled,
                 effectiveSending = nfcUi.effectiveSending,
                 roleOverride = nfcUi.roleOverride,
+                statusDetail = nfcUi.statusDetail,
                 syncActive = tapSync.active,
                 syncPeerName = tapSync.peerName,
                 syncIsHost = tapSync.isHost,
                 onSelectRole = { role ->
                     haptics.play(Haptic.Select)
                     NfcTapController.setRoleOverride(context, role)
-                    (context as? android.app.Activity)?.let { NfcTapController.syncReaderMode(it, active = true) }
+                    NfcTapController.findActivity(context)?.let { NfcTapController.syncReaderMode(it, active = true, force = true) }
                 },
                 onPreviewWarp = {
                     haptics.play(Haptic.Select)
@@ -202,6 +203,7 @@ private fun NfcTapShareSection(
     enabled: Boolean,
     effectiveSending: Boolean,
     roleOverride: NfcRoleOverride,
+    statusDetail: String,
     syncActive: Boolean,
     syncPeerName: String,
     syncIsHost: Boolean,
@@ -246,6 +248,7 @@ private fun NfcTapShareSection(
                         }
                         !supported -> "NFC hardware not detected"
                         !enabled -> "Turn on NFC in system settings"
+                        statusDetail.isNotBlank() -> statusDetail
                         effectiveSending -> "Touch phones top-to-top • Sharing"
                         else -> "Touch phones top-to-top • Receiving"
                     },

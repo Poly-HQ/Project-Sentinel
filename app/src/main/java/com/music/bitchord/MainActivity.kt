@@ -556,10 +556,13 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && AppSettings.hideStatusBarAppWide.value) {
-            val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.statusBars())
+        if (hasFocus) {
+            NfcTapController.syncReaderMode(this, active = true, force = true)
+            if (AppSettings.hideStatusBarAppWide.value) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            }
         }
     }
 
@@ -593,12 +596,12 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onResume() {
         super.onResume()
-        NfcTapController.syncReaderMode(this, active = true)
+        NfcTapController.syncReaderMode(this, active = true, force = true)
     }
 
     override fun onPause() {
         super.onPause()
-        NfcTapController.syncReaderMode(this, active = false)
+        NfcTapController.syncReaderMode(this, active = false, force = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -2209,8 +2212,8 @@ private fun BitChordApp(
             positionProvider = { controller?.currentPosition ?: 0L },
             detail = detailStack.lastOrNull(),
         )
-        (context as? android.app.Activity)?.let { act ->
-            NfcTapController.syncReaderMode(act, active = true)
+        NfcTapController.findActivity(context)?.let { act ->
+            NfcTapController.syncReaderMode(act, active = true, force = true)
         }
     }
 

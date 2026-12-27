@@ -1,12 +1,16 @@
 package com.music.bitchord.nfc
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import android.nfc.NfcAdapter
 import android.nfc.Tag
+import android.nfc.cardemulation.CardEmulation
 import android.nfc.tech.IsoDep
 import android.os.Build
+import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -54,6 +58,7 @@ data class NfcUiState(
     val enabled: Boolean = false,
     val effectiveSending: Boolean = false,
     val roleOverride: NfcRoleOverride = NfcRoleOverride.AUTO,
+    val statusDetail: String = "",
 )
 
 object NfcTapController {
@@ -100,6 +105,16 @@ object NfcTapController {
     private var clearJob: Job? = null
     private var paletteJob: Job? = null
     private var readerEnabled: Boolean = false
+    private var preferredServiceSet: Boolean = false
+
+    fun findActivity(context: Context): Activity? {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return ctx as? Activity
+    }
 
     fun updateContext(
         context: Context,
@@ -131,22 +146,69 @@ object NfcTapController {
         NfcRoleOverride.AUTO -> currentPlaying || (currentDetail != null && currentSong == null)
     }
 
-    fun syncReaderMode(activity: Activity, active: Boolean) {
+    fun syncReaderMode(activity: Activity, active: Boolean, force: Boolean = false) {
         val adapter = runCatching { NfcAdapter.getDefaultAdapter(activity) }.getOrNull()
         refreshUiStatus(activity)
         if (adapter == null) return
-        val shouldRead = active && adapter.isEnabled && !isSendingMode()
-        if (shouldRead && !readerEnabled) {
-            val flags = NfcAdapter.FLAG_READER_NFC_A or
-                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
-                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-            runCatching {
-                adapter.enableReaderMode(activity, { tag -> handleDiscoveredTag(activity.applicationContext, tag) }, flags, null)
-                readerEnabled = true
+        val cardEmulation = runCatching { CardEmulation.getInstance(adapter) }.getOrNull()
+        val hceComponent = ComponentName(activity, SentinelNfcHceService::class.java)
+        if (!active || !adapter.isEnabled) {
+            if (readerEnabled || force) {
+                runCatching { adapter.disableReaderMode(activity) }
+                readerEnabled = false
             }
-        } else if (!shouldRead && readerEnabled) {
-            runCatching { adapter.disableReaderMode(activity) }
-            readerEnabled = false
+            if (preferredServiceSet || force) {
+                runCatching { cardEmulation?.unsetPreferredService(activity) }
+                preferredServiceSet = false
+            }
+            return
+        }
+        val sending = isSendingMode()
+        if (sending) {
+            if (readerEnabled || force) {
+                runCatching { adapter.disableReaderMode(activity) }
+                readerEnabled = false
+            }
+            if (!preferredServiceSet || force) {
+                val ok = runCatching { cardEmulation?.setPreferredService(activity, hceComponent) == true }
+                    .getOrDefault(false)
+                preferredServiceSet = ok
+                Log.i(TAG, "HCE preferred service active=$ok")
+            }
+            _ui.update { it.copy(statusDetail = "HCE Sender ready • Touch receiving phone") }
+        } else {
+            if (preferredServiceSet || force) {
+                runCatching { cardEmulation?.unsetPreferredService(activity) }
+                preferredServiceSet = false
+            }
+            if (!readerEnabled || force) {
+                val flags = NfcAdapter.FLAG_READER_NFC_A or
+                    NfcAdapter.FLAG_READER_NFC_B or
+                    NfcAdapter.FLAG_READER_NFC_F or
+                    NfcAdapter.FLAG_READER_NFC_V or
+                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+                    NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+                val extras = Bundle().apply {
+                    putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250)
+                }
+                val result = runCatching {
+                    adapter.enableReaderMode(
+                        activity,
+                        { tag -> handleDiscoveredTag(activity.applicationContext, tag) },
+                        flags,
+                        extras,
+                    )
+                }
+                readerEnabled = result.isSuccess
+                if (result.isFailure) {
+                    val err = result.exceptionOrNull()?.message ?: "Reader error"
+                    Log.w(TAG, "enableReaderMode failed: $err")
+                    _ui.update { it.copy(statusDetail = "Reader error: $err") }
+                } else {
+                    Log.i(TAG, "NFC Reader mode enabled (A/B/F/V)")
+                    _ui.update { it.copy(statusDetail = "Reader active • Touch playing phone") }
+                }
+            }
         }
     }
 
@@ -272,13 +334,21 @@ object NfcTapController {
     private fun handleDiscoveredTag(context: Context, tag: Tag) {
         val now = System.currentTimeMillis()
         if (now - lastBurstAtMs < 1_200L) return
-        val iso = IsoDep.get(tag) ?: return
+        val iso = IsoDep.get(tag)
+        if (iso == null) {
+            Log.i(TAG, "NFC tag has no IsoDep: ${tag.techList.joinToString()}")
+            _ui.update { it.copy(statusDetail = "Non-Sentinel tag (${tag.techList.firstOrNull()?.substringAfterLast('.') ?: "unknown"})") }
+            return
+        }
         scope.launch {
             try {
                 iso.connect()
-                iso.timeout = 2_500
+                iso.timeout = 3_000
                 val selectResp = iso.transceive(NfcTapProtocol.SELECT_APDU)
                 if (!NfcTapProtocol.statusOk(selectResp)) {
+                    val sw = selectResp.takeLast(2).joinToString("") { "%02X".format(it) }
+                    Log.i(TAG, "SELECT AID rejected: SW=$sw")
+                    _ui.update { it.copy(statusDetail = "Other phone not sharing yet (SW $sw)") }
                     return@launch
                 }
                 playContactHaptic(context)
