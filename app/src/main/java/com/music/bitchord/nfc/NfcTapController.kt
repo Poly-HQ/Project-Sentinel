@@ -46,6 +46,7 @@ enum class NfcRoleOverride { AUTO, SEND, RECEIVE }
 data class NfcWarpState(
     val phase: NfcWarpPhase = NfcWarpPhase.IDLE,
     val burstId: Long = 0L,
+    val startedAtMs: Long = 0L,
     val isSender: Boolean = false,
     val artworkUrl: String = "",
     val trackTitle: String = "",
@@ -436,6 +437,7 @@ object NfcTapController {
         _warp.value = NfcWarpState(
             phase = NfcWarpPhase.BURST,
             burstId = id,
+            startedAtMs = System.currentTimeMillis(),
             isSender = isSender,
             artworkUrl = artworkUrl,
             trackTitle = trackTitle,
@@ -445,15 +447,9 @@ object NfcTapController {
         )
         clearJob?.cancel()
         clearJob = scope.launch {
-            delay(2_200L)
+            delay(1_850L)
             _warp.update { state ->
-                if (state.burstId == id) state.copy(phase = NfcWarpPhase.IDLE) else state
-            }
-            delay(3_200L)
-            _warp.update { state ->
-                if (state.burstId == id && !NfcTapSync.session.value.active) {
-                    state.copy(bannerTitle = null, bannerSubtitle = null, showLeaveSync = false)
-                } else state
+                if (state.burstId == id) NfcWarpState() else state
             }
         }
     }

@@ -90,11 +90,18 @@ fun NfcGlowWarpContainer(
         label = "nfcContact",
     )
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    var impactTriggeredForId by remember { mutableStateOf(0L) }
+    var impactTriggeredForId by remember { mutableStateOf(warp.burstId) }
+    var lastPlayedBurstId by remember { mutableStateOf(0L) }
     val density = LocalDensity.current
 
-    LaunchedEffect(warp.burstId) {
-        if (warp.burstId > 0L) {
+    LaunchedEffect(warp.burstId, warp.phase) {
+        val ageMs = System.currentTimeMillis() - warp.startedAtMs
+        if (warp.burstId > 0L &&
+            warp.phase == NfcWarpPhase.BURST &&
+            warp.burstId != lastPlayedBurstId &&
+            ageMs in 0L..450L
+        ) {
+            lastPlayedBurstId = warp.burstId
             timeline.snapTo(0f)
             timeline.animateTo(1f, animationSpec = tween(durationMillis = 1650, easing = LinearEasing))
             timeline.snapTo(0f)

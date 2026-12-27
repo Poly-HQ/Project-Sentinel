@@ -2285,20 +2285,20 @@ private fun BitChordApp(
                         guestWasPlaying = false
                         lastRemotePlaying = payload.playing
                         lastSyncedVideoId = payload.videoId
-                        playRadio(quickSong, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId))
                         if (payload.lanSyncUrl.isNotBlank()) {
                             NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
                         }
+                        playRadio(quickSong, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId))
                         scope.launch {
                             kotlinx.coroutines.delay(1_750L)
                             showNowPlaying = true
                         }
                         var waited = 0
-                        while (waited < 90) {
+                        while (waited < 160) {
                             if (session.currentMediaItem?.mediaId == payload.videoId &&
                                 session.playbackState == androidx.media3.common.Player.STATE_READY
                             ) break
-                            kotlinx.coroutines.delay(80L)
+                            kotlinx.coroutines.delay(40L)
                             waited++
                         }
                         if (payload.lanSyncUrl.isNotBlank()) {
@@ -2308,7 +2308,7 @@ private fun BitChordApp(
                                 lastRemotePlaying = meet.playing
                                 runCatching { session.seekTo(meet.meetPosMs) }
                                 if (meet.playing) {
-                                    val waitMs = (meet.meetAtServerMs - NfcTapSync.serverNowMs() - 35L).coerceIn(0L, 950L)
+                                    val waitMs = (meet.meetAtServerMs - NfcTapSync.serverNowMs() - 40L).coerceIn(0L, 900L)
                                     if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
                                     runCatching { session.play() }
                                 } else {
@@ -2356,6 +2356,35 @@ private fun BitChordApp(
             )
             val peer = syncState.peerName.ifBlank { "Nearby" }
             playRadio(song, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId))
+            scope.launch {
+                var waited = 0
+                while (waited < 160) {
+                    if (session.currentMediaItem?.mediaId == remote.videoId &&
+                        session.playbackState == androidx.media3.common.Player.STATE_READY
+                    ) break
+                    kotlinx.coroutines.delay(40L)
+                    waited++
+                }
+                if (!NfcTapSync.session.value.active || NfcTapSync.session.value.isHost) return@launch
+                runCatching { session.pause() }
+                val meet = NfcTapSync.requestMeet(remote.videoId)
+                if (meet != null && meet.videoId == remote.videoId) {
+                    lastRemotePlaying = meet.playing
+                    runCatching { session.seekTo(meet.meetPosMs) }
+                    if (meet.playing) {
+                        val waitMs = (meet.meetAtServerMs - NfcTapSync.serverNowMs() - 40L).coerceIn(0L, 900L)
+                        if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+                        runCatching { session.play() }
+                    } else {
+                        runCatching { session.pause() }
+                    }
+                    guestWasPlaying = meet.playing
+                } else if (remote.playing) {
+                    runCatching { session.play() }
+                    guestWasPlaying = true
+                }
+                guestSyncArmed = true
+            }
             return@LaunchedEffect
         }
         if (currentId == remote.videoId && session.playbackState == androidx.media3.common.Player.STATE_READY) {
@@ -2366,7 +2395,7 @@ private fun BitChordApp(
                 session.play()
                 guestWasPlaying = true
             }
-            if (remote.playing && session.isPlaying && kotlin.math.abs(session.currentPosition - remote.livePosMs) > 240L) {
+            if (remote.playing && session.isPlaying && kotlin.math.abs(session.currentPosition - remote.livePosMs) > 220L) {
                 session.seekTo(remote.livePosMs)
             }
         }

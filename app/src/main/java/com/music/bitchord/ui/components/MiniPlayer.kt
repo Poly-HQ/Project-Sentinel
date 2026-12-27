@@ -614,11 +614,13 @@ fun MiniPlayer(
             }
         }
         val nfcImpactId by NfcTapController.miniPlayerImpact.collectAsStateWithLifecycle()
+        var handledImpactId by remember { mutableStateOf(NfcTapController.miniPlayerImpact.value) }
         val jellyScaleX = remember { Animatable(1f) }
         val jellyScaleY = remember { Animatable(1f) }
         val jellyDropPx = remember { Animatable(0f) }
         LaunchedEffect(nfcImpactId) {
-            if (nfcImpactId > 0L) {
+            if (nfcImpactId > 0L && nfcImpactId != handledImpactId) {
+                handledImpactId = nfcImpactId
                 launch {
                     jellyScaleX.snapTo(1.095f)
                     jellyScaleX.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 400f))
