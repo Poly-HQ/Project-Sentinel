@@ -1,8 +1,14 @@
 package com.music.bitchord.ui.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -385,8 +391,69 @@ internal fun DecodedCover(result: DecodedAutoMixCover, modifier: Modifier) {
     Image(painter, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
 }
 
+object NfcPlayerRevealBridge {
+    private val _outgoingArtworkUrl = MutableStateFlow<String?>(null)
+    val outgoingArtworkUrl: StateFlow<String?> = _outgoingArtworkUrl.asStateFlow()
+
+    private val _revealToken = MutableStateFlow(0L)
+    val revealToken: StateFlow<Long> = _revealToken.asStateFlow()
+
+    fun trigger(outgoingUrl: String?) {
+        if (outgoingUrl.isNullOrBlank()) return
+        _outgoingArtworkUrl.value = outgoingUrl
+        _revealToken.value = _revealToken.value + 1L
+    }
+
+    fun clearIfToken(token: Long) {
+        if (_revealToken.value == token) {
+            _outgoingArtworkUrl.value = null
+        }
+    }
+}
+
 @Composable
 internal fun AutoMixPlayerCover(art: PlayerArtwork, frames: AutoMixCoverFrames?, modifier: Modifier) {
+    val nfcOutgoing by NfcPlayerRevealBridge.outgoingArtworkUrl.collectAsState()
+    val nfcToken by NfcPlayerRevealBridge.revealToken.collectAsState()
+    val nfcProgress = remember { Animatable(1f) }
+    var activeOutgoing by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(nfcToken) {
+        if (nfcToken > 0L && !nfcOutgoing.isNullOrBlank()) {
+            activeOutgoing = nfcOutgoing
+            nfcProgress.snapTo(0f)
+            nfcProgress.animateTo(1f, tween(860, easing = FastOutSlowInEasing))
+            activeOutgoing = null
+            NfcPlayerRevealBridge.clearIfToken(nfcToken)
+        }
+    }
+
+    val outgoingUrl = activeOutgoing
+    if (!outgoingUrl.isNullOrBlank() && frames == null) {
+        Box(modifier) {
+            AsyncImage(
+                model = outgoingUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            val mask = autoMixIncomingMask(
+                eased = { nfcProgress.value },
+                generation = nfcToken,
+                polish = true,
+                blur = true,
+            )
+            AsyncImage(
+                model = art.request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onState = art::onState,
+                modifier = Modifier.fillMaxSize().then(mask),
+            )
+        }
+        return
+    }
+
     AutoMixCover(frames, modifier, blur = true) { artworkModifier ->
         AsyncImage(
             model = art.request,

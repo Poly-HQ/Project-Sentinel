@@ -1,6 +1,7 @@
 package com.music.bitchord.nfc
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -74,18 +75,33 @@ data class RemoteTapSyncState(
     val playing: Boolean,
     val anchorPosMs: Long,
     val anchorHostElapsedMs: Long,
+    val hostLatencyMs: Long,
     val receivedAtLocalElapsedMs: Long,
 ) {
-    fun expectedPosMs(hostNowElapsedMs: Long): Long =
-        if (playing) (anchorPosMs + (hostNowElapsedMs - anchorHostElapsedMs)).coerceAtLeast(0L)
-        else anchorPosMs.coerceAtLeast(0L)
+    fun expectedPosMs(hostNowElapsedMs: Long, guestLatencyMs: Long = 0L): Long {
+        val base = if (playing) {
+            (anchorPosMs + (hostNowElapsedMs - anchorHostElapsedMs)).coerceAtLeast(0L)
+        } else {
+            anchorPosMs.coerceAtLeast(0L)
+        }
+        val latencyDelta = (guestLatencyMs - hostLatencyMs).coerceIn(-120L, 120L)
+        return (base + latencyDelta).coerceAtLeast(0L)
+    }
 }
 
 data class MeetInstruction(
     val videoId: String,
     val meetPosMs: Long,
     val meetAtHostElapsedMs: Long,
+    val hostLatencyMs: Long,
     val playing: Boolean,
+)
+
+data class SharedPlaylistPayload(
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String?,
+    val songs: List<Song>,
 )
 
 private data class ClockSample(
@@ -96,13 +112,14 @@ private data class ClockSample(
 object NfcTapSync {
     private const val TAG = "SentinelNfcSync"
     private const val DEFAULT_PORT = 8766
-    private const val TICK_MS = 650L
-    private const val MEET_LEAD_MS = 480L
-    private const val DRIFT_POLL_MS = 220L
-    private const val DRIFT_LOCK_DEADBAND_MS = 15L
-    private const val DRIFT_NUDGE_THRESHOLD_MS = 24L
-    private const val DRIFT_HARD_SEEK_MS = 220L
-    private const val DRIFT_SEEK_COOLDOWN_MS = 2_200L
+    private const val TICK_MS = 550L
+    private const val DEFAULT_MEET_LEAD_MS = 440L
+    private const val FAST_DRIFT_POLL_MS = 180L
+    private const val STEADY_DRIFT_POLL_MS = 320L
+    private const val DRIFT_LOCK_DEADBAND_MS = 12L
+    private const val DRIFT_NUDGE_THRESHOLD_MS = 18L
+    private const val DRIFT_HARD_SEEK_MS = 240L
+    private const val DRIFT_SEEK_COOLDOWN_MS = 2_400L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val hostSessions = CopyOnWriteArraySet<DefaultWebSocketServerSession>()
@@ -118,6 +135,9 @@ object NfcTapSync {
 
     @Volatile
     private var playerProvider: (() -> ExoPlayer?)? = null
+
+    @Volatile
+    private var appContext: Context? = null
 
     @Volatile
     private var sharedPlaylistJson: String? = null
@@ -143,7 +163,8 @@ object NfcTapSync {
     @Volatile
     private var lastAppliedSpeed: Float = 1.0f
 
-    fun attach(playerProvider: () -> ExoPlayer?) {
+    fun attach(context: Context? = null, playerProvider: () -> ExoPlayer?) {
+        if (context != null) appContext = context.applicationContext
         this.playerProvider = playerProvider
     }
 
@@ -154,6 +175,17 @@ object NfcTapSync {
     fun hostNowMs(): Long = SystemClock.elapsedRealtime() + clockOffsetMs
 
     fun isClockCalibrated(): Boolean = clockCalibrated
+
+    fun outputLatencyMs(context: Context? = appContext): Long {
+        val ctx = context ?: return 0L
+        return runCatching {
+            val am = ctx.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return@runCatching 0L
+            val method = AudioManager::class.java.getMethod("getOutputLatency", Int::class.javaPrimitiveType)
+            val ms = (method.invoke(am, AudioManager.STREAM_MUSIC) as? Int)?.toLong() ?: 0L
+            ms.coerceIn(0L, 350L)
+        }.getOrDefault(0L)
+    }
 
     fun ensureHostSyncUrl(peerName: String = ""): String? {
         val current = _session.value
@@ -183,9 +215,15 @@ object NfcTapSync {
         return url
     }
 
-    fun publishSharedPlaylist(title: String, songs: List<Song>): String? {
+    fun publishSharedPlaylist(
+        title: String,
+        subtitle: String,
+        artworkUrl: String?,
+        songs: List<Song>,
+    ): String? {
         val arr = JSONArray()
-        for (s in songs.take(250)) {
+        for (s in songs.take(400)) {
+            if (s.videoId.isBlank()) continue
             arr.put(
                 JSONObject()
                     .put("v", s.videoId)
@@ -201,13 +239,15 @@ object NfcTapSync {
         }
         sharedPlaylistJson = JSONObject()
             .put("title", title)
+            .put("subtitle", subtitle)
+            .put("art", artworkUrl.orEmpty())
             .put("songs", arr)
             .toString()
         val wsUrl = ensureHostSyncUrl() ?: return null
         return wsUrl.replaceFirst("ws://", "http://").replaceFirst("/tap", "/playlist")
     }
 
-    suspend fun fetchSharedPlaylist(context: Context, httpUrl: String): Pair<String, List<Song>>? =
+    suspend fun fetchSharedPlaylist(context: Context, httpUrl: String): SharedPlaylistPayload? =
         withContext(Dispatchers.IO) {
             if (httpUrl.isBlank()) return@withContext null
             runCatching {
@@ -223,6 +263,8 @@ object NfcTapSync {
                     val body = resp.body?.string().orEmpty()
                     val obj = JSONObject(body)
                     val title = obj.optString("title", "Shared Playlist").ifBlank { "Shared Playlist" }
+                    val subtitle = obj.optString("subtitle", "")
+                    val art = obj.optString("art").ifBlank { null }
                     val arr = obj.optJSONArray("songs") ?: JSONArray()
                     val songs = ArrayList<Song>(arr.length())
                     for (i in 0 until arr.length()) {
@@ -243,13 +285,14 @@ object NfcTapSync {
                             ),
                         )
                     }
-                    title to songs
+                    SharedPlaylistPayload(title, subtitle, art, songs)
                 }
             }.getOrNull()
         }
 
     fun connectAsGuest(context: Context, wsUrl: String, hostName: String) {
         if (wsUrl.isBlank()) return
+        appContext = context.applicationContext
         stopHost()
         disconnectGuest()
         synchronized(clockLock) { clockSamples.clear() }
@@ -281,12 +324,12 @@ object NfcTapSync {
                     openDef.complete(true)
                     guestPingJob?.cancel()
                     guestPingJob = scope.launch {
-                        repeat(7) {
+                        repeat(9) {
                             sendPing(webSocket)
-                            delay(35L)
+                            delay(28L)
                         }
                         while (isActive && _session.value.active && !_session.value.isHost) {
-                            delay(4_000L)
+                            delay(3_500L)
                             sendPing(webSocket)
                         }
                     }
@@ -304,7 +347,7 @@ object NfcTapSync {
                                 val offset = srv - (sent + rtt / 2L)
                                 synchronized(clockLock) {
                                     clockSamples.addLast(ClockSample(rtt, offset))
-                                    while (clockSamples.size > 16) clockSamples.removeFirst()
+                                    while (clockSamples.size > 18) clockSamples.removeFirst()
                                     val best = clockSamples.sortedBy { it.rttMs }.take(3)
                                     clockOffsetMs = best.sumOf { it.offsetMs } / best.size
                                 }
@@ -318,6 +361,7 @@ object NfcTapSync {
                                 videoId = json.optString("vid"),
                                 meetPosMs = json.optLong("meetPos", 0L).coerceAtLeast(0L),
                                 meetAtHostElapsedMs = json.optLong("meetAt", hostNowMs()),
+                                hostLatencyMs = json.optLong("lat", 0L),
                                 playing = json.optBoolean("pl", true),
                             )
                             pendingMeetDeferred?.complete(instruction)
@@ -328,6 +372,7 @@ object NfcTapSync {
                             val playing = json.optBoolean("pl", false)
                             val pos = json.optLong("pos", 0L).coerceAtLeast(0L)
                             val hostTs = json.optLong("ts", hostNowMs())
+                            val hostLat = json.optLong("lat", 0L)
                             _remoteState.value = RemoteTapSyncState(
                                 videoId = vid,
                                 title = json.optString("ti"),
@@ -336,6 +381,7 @@ object NfcTapSync {
                                 playing = playing,
                                 anchorPosMs = pos,
                                 anchorHostElapsedMs = hostTs,
+                                hostLatencyMs = hostLat,
                                 receivedAtLocalElapsedMs = SystemClock.elapsedRealtime(),
                             )
                         }
@@ -362,14 +408,14 @@ object NfcTapSync {
         )
     }
 
-    suspend fun requestMeet(videoId: String): MeetInstruction? {
+    suspend fun requestMeet(videoId: String, desiredLeadMs: Long = DEFAULT_MEET_LEAD_MS): MeetInstruction? {
         val openDef = guestOpenDeferred ?: return null
         val opened = withTimeoutOrNull(2_000L) { openDef.await() } ?: false
         if (!opened) return null
         val ws = guestSocket ?: return null
         var waitClock = 0
-        while (!clockCalibrated && waitClock < 24) {
-            delay(35L)
+        while (!clockCalibrated && waitClock < 28) {
+            delay(30L)
             waitClock++
         }
         val meetDef = CompletableDeferred<MeetInstruction?>()
@@ -377,18 +423,24 @@ object NfcTapSync {
         val req = JSONObject()
             .put("t", "ready")
             .put("vid", videoId)
+            .put("lead", desiredLeadMs.coerceIn(240L, 750L))
             .toString()
         val sent = runCatching { ws.send(req) }.getOrDefault(false)
         if (!sent) return null
         return withTimeoutOrNull(1_600L) { meetDef.await() }
     }
 
-    suspend fun lockAndPlayMeet(videoId: String): Boolean {
+    suspend fun lockAndPlayMeet(
+        videoId: String,
+        earliestMeetRequestElapsedMs: Long = 0L,
+        targetPlayElapsedMs: Long = 0L,
+        alwaysPlayOnTransfer: Boolean = true,
+    ): Boolean {
         guestDriftJob?.cancel()
         guestDriftJob = null
         resetPlaybackSpeed()
         var readyWaited = 0
-        while (readyWaited < 200) {
+        while (readyWaited < 240) {
             val ready = withContext(Dispatchers.Main.immediate) {
                 val exo = playerProvider?.invoke()
                 exo != null &&
@@ -396,7 +448,7 @@ object NfcTapSync {
                     exo.playbackState == Player.STATE_READY
             }
             if (ready) break
-            delay(35L)
+            delay(30L)
             readyWaited++
         }
         withContext(Dispatchers.Main.immediate) {
@@ -406,12 +458,24 @@ object NfcTapSync {
                 lastAppliedSpeed = 1.0f
             }
         }
-        val meet = requestMeet(videoId) ?: return false
+        if (earliestMeetRequestElapsedMs > 0L) {
+            val animWait = earliestMeetRequestElapsedMs - SystemClock.elapsedRealtime()
+            if (animWait > 10L) delay(animWait.coerceAtMost(2_400L))
+        }
+        val leadMs = if (targetPlayElapsedMs > 0L) {
+            (targetPlayElapsedMs - SystemClock.elapsedRealtime()).coerceIn(300L, 650L)
+        } else {
+            DEFAULT_MEET_LEAD_MS
+        }
+        val meet = requestMeet(videoId, leadMs) ?: return false
         if (meet.videoId.isNotBlank() && meet.videoId != videoId) return false
+        val guestLat = outputLatencyMs()
+        val latencyDelta = (guestLat - meet.hostLatencyMs).coerceIn(-120L, 120L)
+        val initialSeek = (meet.meetPosMs + latencyDelta).coerceAtLeast(0L)
         withContext(Dispatchers.Main.immediate) {
             playerProvider?.invoke()?.let { exo ->
                 exo.pause()
-                exo.seekTo(meet.meetPosMs)
+                exo.seekTo(initialSeek)
             }
         }
         var seekReady = 0
@@ -420,25 +484,28 @@ object NfcTapSync {
                 playerProvider?.invoke()?.playbackState == Player.STATE_READY
             }
             if (ready) break
-            delay(10L)
+            delay(8L)
             seekReady++
         }
-        if (!meet.playing) {
+        val shouldPlay = meet.playing || alwaysPlayOnTransfer
+        if (!shouldPlay) {
             withContext(Dispatchers.Main.immediate) {
                 playerProvider?.invoke()?.pause()
             }
-            startGuestDriftLoop(videoId)
             return true
         }
         val remaining = meet.meetAtHostElapsedMs - hostNowMs()
-        Log.i(TAG, "meet pos=${meet.meetPosMs} remaining=${remaining}ms offset=${clockOffsetMs} calibrated=$clockCalibrated")
-        if (remaining > 14L) {
-            delay((remaining - 8L).coerceAtMost(950L))
+        Log.i(
+            TAG,
+            "meet pos=${meet.meetPosMs} seek=$initialSeek rem=${remaining}ms offset=${clockOffsetMs} gLat=$guestLat hLat=${meet.hostLatencyMs}",
+        )
+        if (remaining > 12L) {
+            delay((remaining - 6L).coerceAtMost(950L))
             while (hostNowMs() < meet.meetAtHostElapsedMs) {
                 delay(2L)
             }
-        } else if (remaining < -40L) {
-            val catchupPos = (meet.meetPosMs + (-remaining)).coerceAtLeast(0L)
+        } else if (remaining < -35L) {
+            val catchupPos = (initialSeek + (-remaining)).coerceAtLeast(0L)
             withContext(Dispatchers.Main.immediate) {
                 playerProvider?.invoke()?.seekTo(catchupPos)
             }
@@ -452,26 +519,33 @@ object NfcTapSync {
                 }
             }
         }
-        startGuestDriftLoop(videoId)
+        if (meet.playing) {
+            startGuestDriftLoop(videoId, guestLat)
+        }
         return true
     }
 
-    private fun startGuestDriftLoop(videoId: String) {
+    private fun startGuestDriftLoop(videoId: String, guestLatencyMs: Long) {
         guestDriftJob?.cancel()
         guestDriftJob = scope.launch {
-            delay(340L)
+            val startedAt = SystemClock.elapsedRealtime()
+            delay(240L)
             var smoothedDrift = 0.0
             var initialized = false
             var hardStrikes = 0
             var seekCooldownUntil = 0L
             while (isActive && _session.value.active && !_session.value.isHost) {
                 val remote = _remoteState.value
+                if (remote != null && !remote.playing) {
+                    resetPlaybackSpeed()
+                    disconnectGuest()
+                    return@launch
+                }
                 if (clockCalibrated && remote != null && remote.videoId == videoId) {
                     withContext(Dispatchers.Main.immediate) {
                         val exo = playerProvider?.invoke() ?: return@withContext
                         if (exo.currentMediaItem?.mediaId != videoId ||
                             exo.playbackState != Player.STATE_READY ||
-                            !remote.playing ||
                             !exo.isPlaying
                         ) {
                             if (lastAppliedSpeed != 1.0f) {
@@ -482,17 +556,18 @@ object NfcTapSync {
                             hardStrikes = 0
                             return@withContext
                         }
-                        val targetPos = remote.expectedPosMs(hostNowMs())
+                        val targetPos = remote.expectedPosMs(hostNowMs(), guestLatencyMs)
                         val rawDrift = (exo.currentPosition - targetPos).toDouble()
                         smoothedDrift = if (!initialized) {
                             initialized = true
                             rawDrift
                         } else {
-                            smoothedDrift * 0.52 + rawDrift * 0.48
+                            smoothedDrift * 0.45 + rawDrift * 0.55
                         }
                         val absDrift = abs(smoothedDrift)
                         val now = SystemClock.elapsedRealtime()
-                        Log.i(TAG, "drift raw=${rawDrift.toLong()}ms smooth=${smoothedDrift.toLong()}ms speed=$lastAppliedSpeed")
+                        val inWarmup = (now - startedAt) < 3_500L
+                        Log.i(TAG, "drift raw=${rawDrift.toLong()}ms smooth=${smoothedDrift.toLong()}ms spd=$lastAppliedSpeed")
                         when {
                             absDrift > DRIFT_HARD_SEEK_MS -> {
                                 if (now >= seekCooldownUntil && ++hardStrikes >= 2) {
@@ -506,7 +581,10 @@ object NfcTapSync {
                             }
                             absDrift > DRIFT_NUDGE_THRESHOLD_MS -> {
                                 hardStrikes = 0
-                                val desired = (1.0 - smoothedDrift / 2200.0).toFloat().coerceIn(0.95f, 1.05f)
+                                val minSpd = if (inWarmup) 0.93f else 0.96f
+                                val maxSpd = if (inWarmup) 1.07f else 1.04f
+                                val gain = if (inWarmup) 1400.0 else 2200.0
+                                val desired = (1.0 - smoothedDrift / gain).toFloat().coerceIn(minSpd, maxSpd)
                                 if (abs(desired - lastAppliedSpeed) >= 0.004f) {
                                     exo.setPlaybackSpeed(desired)
                                     lastAppliedSpeed = desired
@@ -522,7 +600,12 @@ object NfcTapSync {
                         }
                     }
                 }
-                delay(DRIFT_POLL_MS)
+                val poll = if ((SystemClock.elapsedRealtime() - startedAt) < 6_500L) {
+                    FAST_DRIFT_POLL_MS
+                } else {
+                    STEADY_DRIFT_POLL_MS
+                }
+                delay(poll)
             }
             resetPlaybackSpeed()
         }
@@ -621,7 +704,8 @@ object NfcTapSync {
                                     send(Frame.Text(pong))
                                 }
                                 "ready" -> {
-                                    buildHostMeetJson(MEET_LEAD_MS)?.let { send(Frame.Text(it)) }
+                                    val reqLead = json.optLong("lead", DEFAULT_MEET_LEAD_MS)
+                                    buildHostMeetJson(reqLead)?.let { send(Frame.Text(it)) }
                                 }
                             }
                         } else if (frame is Frame.Close) break
@@ -661,13 +745,14 @@ object NfcTapSync {
         val now = SystemClock.elapsedRealtime()
         val playing = p.isPlaying
         val pos = p.currentPosition.coerceAtLeast(0L)
-        val safeLead = leadMs.coerceIn(220L, 900L)
+        val safeLead = leadMs.coerceIn(220L, 850L)
         val meetPos = if (playing) pos + safeLead else pos
         JSONObject()
             .put("t", "meet")
             .put("vid", song.videoId)
             .put("meetPos", meetPos)
             .put("meetAt", now + safeLead)
+            .put("lat", outputLatencyMs())
             .put("pl", playing)
             .toString()
     }
@@ -685,6 +770,7 @@ object NfcTapSync {
             .put("pl", p.isPlaying)
             .put("pos", p.currentPosition.coerceAtLeast(0L))
             .put("ts", SystemClock.elapsedRealtime())
+            .put("lat", outputLatencyMs())
             .toString()
     }
 

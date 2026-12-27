@@ -72,6 +72,22 @@ object LocalPlaylistStore {
         return playlist
     }
 
+    fun saveOrUpdateSharedPlaylist(title: String, songs: List<Song>): LocalPlaylist {
+        val firstId = songs.firstOrNull()?.videoId
+        val existing = _playlists.value.firstOrNull {
+            it.title.equals(title, ignoreCase = true) &&
+                (firstId == null || it.songs.firstOrNull()?.videoId == firstId)
+        }
+        if (existing != null) {
+            val refreshed = existing.copy(songs = songs)
+            val updated = listOf(refreshed) + _playlists.value.filterNot { it.id == existing.id }
+            _playlists.value = updated
+            persist(updated)
+            return refreshed
+        }
+        return savePlaylist(title, songs)
+    }
+
     fun deletePlaylist(id: String) {
         val updated = _playlists.value.filterNot { it.id == id || it.browseId == id || it.id == id.removePrefix("local:playlist:") }
         _playlists.value = updated

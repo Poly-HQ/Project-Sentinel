@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -97,10 +98,11 @@ fun NfcGlowWarpContainer(
             ageMs in 0L..550L
         ) {
             lastPlayedBurstId = warp.burstId
-            val durationMs = if (warp.isSender) 2_200 else 2_750
+            val durationMs = if (warp.isSender) 2_100 else 2_450
             timeline.snapTo(0f)
             timeline.animateTo(1f, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
             timeline.snapTo(0f)
+            NfcTapController.setMiniPlayerApproachGlow(0f)
         }
     }
 
@@ -108,7 +110,7 @@ fun NfcGlowWarpContainer(
     val activeTimeline = renderEffects && raw > 0.001f && raw < 0.999f
     val activeContact = renderEffects && contactGlow > 0.01f
 
-    val landed = activeTimeline && !warp.isSender && !warp.isDetailShare && raw >= 0.875f
+    val landed = activeTimeline && !warp.isSender && !warp.isDetailShare && raw >= 0.865f
     LaunchedEffect(landed, warp.burstId) {
         if (landed && impactTriggeredForId != warp.burstId) {
             impactTriggeredForId = warp.burstId
@@ -139,7 +141,7 @@ fun NfcGlowWarpContainer(
     }
 
     val rippleTime = if (activeTimeline) {
-        val start = if (warp.isSender) 0.48f else 0.51f
+        val start = if (warp.isSender) 0.48f else 0.50f
         val span = if (warp.isSender) 0.48f else 0.44f
         if (raw >= start) {
             val r = ((raw - start) / span).coerceIn(0f, 1f)
@@ -147,18 +149,40 @@ fun NfcGlowWarpContainer(
         } else 0f
     } else 0f
 
-    val senderMorphRaw = if (activeTimeline && warp.isSender) ((raw - 0.06f) / 0.23f).coerceIn(0f, 1f) else 0f
-    val senderEatRaw = if (activeTimeline && warp.isSender) ((raw - 0.29f) / 0.25f).coerceIn(0f, 1f) else 0f
+    val senderLiftRaw = if (activeTimeline && warp.isSender) ((raw - 0.05f) / 0.23f).coerceIn(0f, 1f) else 0f
+    val senderEatRaw = if (activeTimeline && warp.isSender) ((raw - 0.28f) / 0.26f).coerceIn(0f, 1f) else 0f
 
-    val receiverSpitRaw = if (activeTimeline && !warp.isSender) ((raw - 0.54f) / 0.23f).coerceIn(0f, 1f) else 0f
-    val receiverSettleRaw = if (activeTimeline && !warp.isSender) ((raw - 0.77f) / 0.12f).coerceIn(0f, 1f) else 0f
+    val receiverSpitRaw = if (activeTimeline && !warp.isSender) ((raw - 0.54f) / 0.21f).coerceIn(0f, 1f) else 0f
+    val receiverDropRaw = if (activeTimeline && !warp.isSender) ((raw - 0.75f) / 0.125f).coerceIn(0f, 1f) else 0f
 
-    val miniImpactRaw = if (activeTimeline && !warp.isSender && !warp.isDetailShare) {
-        ((raw - 0.86f) / 0.14f).coerceIn(0f, 1f)
+    val stage3Approach = if (activeTimeline && !warp.isSender && !warp.isDetailShare && isRoot) {
+        when {
+            receiverDropRaw in 0.01f..0.99f -> easeOutCubic(receiverDropRaw)
+            raw in 0.875f..0.98f -> (1f - ((raw - 0.875f) / 0.105f)).coerceIn(0f, 1f)
+            else -> 0f
+        }
+    } else 0f
+    LaunchedEffect(renderEffects, isRoot, warp.isSender, warp.isDetailShare, stage3Approach) {
+        if (renderEffects && isRoot && !warp.isSender && !warp.isDetailShare) {
+            NfcTapController.setMiniPlayerApproachGlow(stage3Approach)
+        }
+    }
+
+    val miniImpactRaw = if (activeTimeline && !warp.isSender && !warp.isDetailShare && isRoot) {
+        ((raw - 0.855f) / 0.145f).coerceIn(0f, 1f)
     } else 0f
     val miniImpactGlow = if (miniImpactRaw > 0f) {
         val rise = (miniImpactRaw / 0.22f).coerceIn(0f, 1f)
         val decay = (1f - ((miniImpactRaw - 0.22f).coerceAtLeast(0f) / 0.78f)).coerceIn(0f, 1f)
+        rise * decay * decay
+    } else 0f
+
+    val playerBottomPortalRaw = if (activeTimeline && !warp.isSender && !warp.isDetailShare && !isRoot) {
+        ((raw - 0.82f) / 0.18f).coerceIn(0f, 1f)
+    } else 0f
+    val playerBottomPortal = if (playerBottomPortalRaw > 0f) {
+        val rise = (playerBottomPortalRaw / 0.24f).coerceIn(0f, 1f)
+        val decay = (1f - ((playerBottomPortalRaw - 0.24f).coerceAtLeast(0f) / 0.76f)).coerceIn(0f, 1f)
         rise * decay * decay
     } else 0f
 
@@ -187,6 +211,7 @@ fun NfcGlowWarpContainer(
                         shader.setFloatUniform("resolution", boxSize.width.toFloat(), boxSize.height.toFloat())
                         shader.setFloatUniform("gather", gather)
                         shader.setFloatUniform("rippleTime", rippleTime)
+                        shader.setFloatUniform("bottomPortal", playerBottomPortal)
                         renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
                     }
                 },
@@ -198,7 +223,9 @@ fun NfcGlowWarpContainer(
             val wPx = boxSize.width.toFloat()
             val hPx = boxSize.height.toFloat()
             val landscape = wPx > hPx
-            val fallbackMiniW = (wPx - with(density) { 16.dp.toPx() }).coerceAtMost(with(density) { 520.dp.toPx() }).coerceAtLeast(180f)
+            val fallbackMiniW = (wPx - with(density) { 16.dp.toPx() })
+                .coerceAtMost(with(density) { 520.dp.toPx() })
+                .coerceAtLeast(180f)
             val fallbackMiniH = with(density) { 56.dp.toPx() }
             val fallbackMiniLeft = (wPx - fallbackMiniW) * 0.5f
             val fallbackMiniBottom = hPx - with(density) { 74.dp.toPx() }
@@ -217,27 +244,102 @@ fun NfcGlowWarpContainer(
             val anchorStart = when {
                 !isRoot && landscape -> Offset(wPx * 0.26f, hPx * 0.50f)
                 !isRoot -> Offset(wPx * 0.50f, hPx * 0.36f)
-                warp.isDetailShare -> Offset(wPx * 0.50f, hPx * 0.34f)
+                warp.isDetailShare -> Offset(wPx * 0.50f, hPx * 0.36f)
                 else -> targetMiniRect.center
             }
-            val anchorStartW = when {
-                !isRoot || warp.isDetailShare -> if (landscape) hPx * 0.42f else wPx * 0.56f
-                else -> targetMiniRect.width
-            }
-            val anchorStartH = when {
-                !isRoot || warp.isDetailShare -> if (landscape) hPx * 0.42f else wPx * 0.56f
-                else -> targetMiniRect.height
-            }
 
-            val appCardHeightPx = if (landscape) {
-                (hPx * 0.48f).coerceIn(with(density) { 140.dp.toPx() }, with(density) { 220.dp.toPx() })
+            val portraitCardH = if (landscape) {
+                (hPx * 0.46f).coerceIn(with(density) { 138.dp.toPx() }, with(density) { 212.dp.toPx() })
             } else {
-                with(density) { 232.dp.toPx() }.coerceAtMost(hPx * 0.30f)
+                with(density) { 214.dp.toPx() }.coerceAtMost(hPx * 0.28f)
             }
-            val appCardWidthPx = if (landscape) {
-                appCardHeightPx * 0.56f
-            } else {
-                with(density) { 128.dp.toPx() }.coerceAtMost(wPx * 0.36f)
+            val portraitCardW = portraitCardH * 0.56f
+
+            val accentCol = Color(warp.accentColor)
+            val secondaryCol = Color(warp.secondaryColor)
+
+            var activeCardCenter: Offset? = null
+            var activeCardScaleX = 1f
+            var activeCardScaleY = 1f
+            var activeCardAlpha = 0f
+            var activeCardEdgeBlurDp = 0f
+            var activeCardCoreBlurDp = 0f
+
+            if (activeTimeline && warp.isSender && (senderLiftRaw > 0.005f || senderEatRaw > 0.005f) && senderEatRaw < 0.985f) {
+                val midY = hPx * 0.52f
+                if (senderEatRaw <= 0.001f) {
+                    val t = easeOutCubic(senderLiftRaw)
+                    activeCardCenter = Offset(
+                        anchorStart.x + (wPx * 0.5f - anchorStart.x) * t,
+                        anchorStart.y + (midY - anchorStart.y) * t,
+                    )
+                    val s = 0.26f + 0.74f * t
+                    activeCardScaleX = s
+                    activeCardScaleY = s
+                    activeCardAlpha = (t * 3.2f).coerceIn(0f, 1f)
+                    activeCardEdgeBlurDp = 5f + 11f * t
+                    activeCardCoreBlurDp = 0f
+                } else {
+                    val t = easeInCubic(senderEatRaw)
+                    val p0 = Offset(wPx * 0.5f, midY)
+                    val p1 = Offset(wPx * 0.5f, hPx * 0.24f)
+                    val p2 = Offset(wPx * 0.5f, -hPx * 0.04f)
+                    activeCardCenter = quadBezier(p0, p1, p2, t)
+                    val stretch = sin(t * PI).toFloat()
+                    activeCardScaleX = (1f - 0.88f * t) * (1f - 0.26f * stretch)
+                    activeCardScaleY = (1f - 0.72f * t) * (1f + 0.52f * stretch)
+                    activeCardEdgeBlurDp = 16f + 14f * t
+                    activeCardCoreBlurDp = if (t > 0.78f) ((t - 0.78f) / 0.22f) * 14f else 0f
+                    activeCardAlpha = (1f - t.pow(2.4f)).coerceIn(0f, 1f)
+                }
+            } else if (activeTimeline && !warp.isSender && (receiverSpitRaw > 0.005f || receiverDropRaw > 0.005f) && receiverDropRaw < 0.985f) {
+                val midY = hPx * 0.52f
+                if (receiverDropRaw <= 0.001f) {
+                    val t = easeInOutCubic(receiverSpitRaw)
+                    val p0 = Offset(wPx * 0.5f, -hPx * 0.04f)
+                    val p1 = Offset(wPx * 0.5f, hPx * 0.22f)
+                    val p2 = Offset(wPx * 0.5f, midY)
+                    activeCardCenter = quadBezier(p0, p1, p2, t)
+                    val stretch = sin(t * PI).toFloat()
+                    activeCardScaleX = (0.24f + 0.76f * t) * (1f - 0.18f * stretch)
+                    activeCardScaleY = (0.44f + 0.56f * t) * (1f + 0.34f * stretch)
+                    activeCardEdgeBlurDp = 18f - 4f * t
+                    activeCardCoreBlurDp = if (t < 0.18f) ((0.18f - t) / 0.18f) * 11f else 0f
+                    activeCardAlpha = (receiverSpitRaw / 0.08f).coerceIn(0f, 1f)
+                } else if (!isRoot && !warp.isDetailShare) {
+                    val t = easeInCubic(receiverDropRaw)
+                    val p0 = Offset(wPx * 0.5f, midY)
+                    val p1 = Offset(wPx * 0.5f, hPx * 0.78f)
+                    val p2 = Offset(wPx * 0.5f, hPx * 1.02f)
+                    activeCardCenter = quadBezier(p0, p1, p2, t)
+                    val stretch = sin(t * PI).toFloat()
+                    activeCardScaleX = (1f - 0.84f * t) * (1f - 0.26f * stretch)
+                    activeCardScaleY = (1f - 0.60f * t) * (1f + 0.58f * stretch)
+                    activeCardEdgeBlurDp = 14f + 16f * t
+                    activeCardCoreBlurDp = if (t > 0.75f) ((t - 0.75f) / 0.25f) * 14f else 0f
+                    activeCardAlpha = (1f - t.pow(2.5f)).coerceIn(0f, 1f)
+                } else if (warp.isDetailShare) {
+                    val t = easeOutCubic(receiverDropRaw)
+                    activeCardCenter = Offset(wPx * 0.5f, midY - hPx * 0.06f * t)
+                    val s = 1f + 0.18f * t
+                    activeCardScaleX = s
+                    activeCardScaleY = s
+                    activeCardEdgeBlurDp = 14f + 12f * t
+                    activeCardCoreBlurDp = 8f * t
+                    activeCardAlpha = (1f - t).coerceIn(0f, 1f)
+                } else {
+                    val t = easeInOutCubic(receiverDropRaw)
+                    activeCardCenter = Offset(
+                        wPx * 0.5f + (targetMiniRect.center.x - wPx * 0.5f) * t,
+                        midY + (targetMiniRect.center.y - midY) * t,
+                    )
+                    val s = 1f - 0.74f * t
+                    activeCardScaleX = s
+                    activeCardScaleY = s
+                    activeCardEdgeBlurDp = 14f * (1f - t * 0.6f)
+                    activeCardCoreBlurDp = 0f
+                    activeCardAlpha = (1f - t * t).coerceIn(0f, 1f)
+                }
             }
 
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -307,6 +409,36 @@ fun NfcGlowWarpContainer(
                     )
                 }
 
+                val cardCenter = activeCardCenter
+                if (cardCenter != null && activeCardAlpha > 0.02f) {
+                    val phase = raw * 10f
+                    val swayX = sin(phase) * portraitCardW * 0.22f
+                    val swayY = cos(phase * 0.85f) * portraitCardH * 0.16f
+                    val haloR = maxOf(portraitCardW, portraitCardH) * (0.95f * maxOf(activeCardScaleX, activeCardScaleY).coerceAtLeast(0.42f))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to accentCol.copy(alpha = 0.52f * activeCardAlpha),
+                            0.45f to accentCol.copy(alpha = 0.20f * activeCardAlpha),
+                            1f to Color.Transparent,
+                            center = Offset(cardCenter.x + swayX, cardCenter.y - swayY),
+                            radius = haloR,
+                        ),
+                        radius = haloR,
+                        center = Offset(cardCenter.x + swayX, cardCenter.y - swayY),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to secondaryCol.copy(alpha = 0.44f * activeCardAlpha),
+                            0.48f to secondaryCol.copy(alpha = 0.16f * activeCardAlpha),
+                            1f to Color.Transparent,
+                            center = Offset(cardCenter.x - swayX, cardCenter.y + swayY),
+                            radius = haloR * 0.92f,
+                        ),
+                        radius = haloR * 0.92f,
+                        center = Offset(cardCenter.x - swayX, cardCenter.y + swayY),
+                    )
+                }
+
                 if (miniImpactGlow > 0.01f && isRoot) {
                     val padX = with(density) { 18.dp.toPx() }
                     val padY = with(density) { 16.dp.toPx() }
@@ -320,7 +452,7 @@ fun NfcGlowWarpContainer(
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             0f to Color.White.copy(alpha = 0.72f * miniImpactGlow),
-                            0.52f to Color.White.copy(alpha = 0.28f * miniImpactGlow),
+                            0.52f to accentCol.copy(alpha = 0.26f * miniImpactGlow),
                             1f to Color.Transparent,
                             center = targetMiniRect.center,
                             radius = radius,
@@ -330,107 +462,82 @@ fun NfcGlowWarpContainer(
                         cornerRadius = CornerRadius(with(density) { 28.dp.toPx() }),
                     )
                 }
+
+                if (playerBottomPortal > 0.01f && !isRoot) {
+                    val flatH = size.height * (if (landscape) 0.20f else 0.15f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.38f to Color.White.copy(alpha = 0.14f * playerBottomPortal),
+                            0.74f to Color.White.copy(alpha = 0.48f * playerBottomPortal),
+                            1f to Color.White.copy(alpha = 0.92f * playerBottomPortal),
+                            startY = size.height - flatH,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(0f, size.height - flatH),
+                        size = Size(size.width, flatH),
+                    )
+                    val cornerR = minSide * 0.46f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = 0.80f * playerBottomPortal),
+                            0.38f to Color.White.copy(alpha = 0.30f * playerBottomPortal),
+                            1f to Color.Transparent,
+                            center = Offset(0f, size.height),
+                            radius = cornerR,
+                        ),
+                        radius = cornerR,
+                        center = Offset(0f, size.height),
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = 0.80f * playerBottomPortal),
+                            0.38f to Color.White.copy(alpha = 0.30f * playerBottomPortal),
+                            1f to Color.Transparent,
+                            center = Offset(size.width, size.height),
+                            radius = cornerR,
+                        ),
+                        radius = cornerR,
+                        center = Offset(size.width, size.height),
+                    )
+                    val bhGlowR = minSide * (0.32f + 0.10f * playerBottomPortal)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = 0.98f * playerBottomPortal),
+                            0.44f to Color.White.copy(alpha = 0.46f * playerBottomPortal),
+                            1f to Color.Transparent,
+                            center = Offset(cx, size.height),
+                            radius = bhGlowR,
+                        ),
+                        radius = bhGlowR,
+                        center = Offset(cx, size.height),
+                    )
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.White.copy(alpha = 0.90f * playerBottomPortal),
+                            0.22f to Color.White.copy(alpha = 0.66f * playerBottomPortal),
+                            0.5f to Color.White.copy(alpha = 1.0f * playerBottomPortal),
+                            0.78f to Color.White.copy(alpha = 0.66f * playerBottomPortal),
+                            1f to Color.White.copy(alpha = 0.90f * playerBottomPortal),
+                        ),
+                        start = Offset(0f, size.height - 2f),
+                        end = Offset(size.width, size.height - 2f),
+                        strokeWidth = 7f,
+                    )
+                }
             }
 
-            if (activeTimeline && warp.isSender && (senderMorphRaw > 0.01f || senderEatRaw > 0.01f) && senderEatRaw < 0.985f) {
-                val cardW: Float
-                val cardH: Float
-                val center: Offset
-                val edgeBlurDp: Float
-                val coreBlurDp: Float
-                val alpha: Float
-                val scaleX: Float
-                val scaleY: Float
-                val midY = hPx * 0.54f
-                if (senderEatRaw <= 0.001f) {
-                    val t = easeOutCubic(senderMorphRaw)
-                    cardW = anchorStartW + (appCardWidthPx - anchorStartW) * t
-                    cardH = anchorStartH + (appCardHeightPx - anchorStartH) * t
-                    center = Offset(
-                        anchorStart.x + (wPx * 0.5f - anchorStart.x) * t,
-                        anchorStart.y + (midY - anchorStart.y) * t,
-                    )
-                    edgeBlurDp = 4f + 12f * t
-                    coreBlurDp = 0f
-                    alpha = (t * 2.8f).coerceIn(0f, 1f)
-                    scaleX = 1f
-                    scaleY = 1f
-                } else {
-                    val t = easeInCubic(senderEatRaw)
-                    val p0 = Offset(wPx * 0.5f, midY)
-                    val p1 = Offset(wPx * 0.5f, hPx * 0.24f)
-                    val p2 = Offset(wPx * 0.5f, -hPx * 0.04f)
-                    center = quadBezier(p0, p1, p2, t)
-                    cardW = appCardWidthPx
-                    cardH = appCardHeightPx
-                    val stretch = sin(t * PI).toFloat()
-                    scaleX = (1f - 0.88f * t) * (1f - 0.26f * stretch)
-                    scaleY = (1f - 0.72f * t) * (1f + 0.50f * stretch)
-                    edgeBlurDp = 16f + 14f * t
-                    coreBlurDp = if (t > 0.78f) ((t - 0.78f) / 0.22f) * 14f else 0f
-                    alpha = (1f - t.pow(2.4f)).coerceIn(0f, 1f)
-                }
+            if (activeCardCenter != null && activeCardAlpha > 0.01f) {
                 AppWindowThumbnailCard(
                     artworkUrl = warp.artworkUrl,
-                    widthPx = cardW.coerceAtLeast(24f),
-                    heightPx = cardH.coerceAtLeast(24f),
-                    center = center,
-                    scaleX = scaleX.coerceAtLeast(0.05f),
-                    scaleY = scaleY.coerceAtLeast(0.08f),
-                    alpha = alpha,
-                    edgeBlurPx = with(density) { edgeBlurDp.dp.toPx() },
-                    coreBlurPx = with(density) { coreBlurDp.dp.toPx() },
-                )
-            }
-
-            if (activeTimeline && !warp.isSender && (receiverSpitRaw > 0.005f || receiverSettleRaw > 0.005f) && receiverSettleRaw < 0.985f) {
-                val cardW: Float
-                val cardH: Float
-                val center: Offset
-                val edgeBlurDp: Float
-                val coreBlurDp: Float
-                val alpha: Float
-                val scaleX: Float
-                val scaleY: Float
-                val midY = hPx * 0.56f
-                if (receiverSettleRaw <= 0.001f) {
-                    val t = easeInOutCubic(receiverSpitRaw)
-                    val p0 = Offset(wPx * 0.5f, -hPx * 0.04f)
-                    val p1 = Offset(wPx * 0.5f, hPx * 0.22f)
-                    val p2 = Offset(wPx * 0.5f, midY)
-                    center = quadBezier(p0, p1, p2, t)
-                    cardW = appCardWidthPx
-                    cardH = appCardHeightPx
-                    val stretch = sin(t * PI).toFloat()
-                    scaleX = (0.22f + 0.78f * t) * (1f - 0.20f * stretch)
-                    scaleY = (0.44f + 0.56f * t) * (1f + 0.36f * stretch)
-                    edgeBlurDp = 18f - 4f * t
-                    coreBlurDp = if (t < 0.20f) ((0.20f - t) / 0.20f) * 12f else 0f
-                    alpha = (receiverSpitRaw / 0.09f).coerceIn(0f, 1f)
-                } else {
-                    val t = easeInOutCubic(receiverSettleRaw)
-                    cardW = appCardWidthPx + (anchorStartW - appCardWidthPx) * t
-                    cardH = appCardHeightPx + (anchorStartH - appCardHeightPx) * t
-                    center = Offset(
-                        wPx * 0.5f + (anchorStart.x - wPx * 0.5f) * t,
-                        midY + (anchorStart.y - midY) * t,
-                    )
-                    scaleX = 1f
-                    scaleY = 1f
-                    edgeBlurDp = 14f * (1f - t)
-                    coreBlurDp = 0f
-                    alpha = (1f - t * t).coerceIn(0f, 1f)
-                }
-                AppWindowThumbnailCard(
-                    artworkUrl = warp.artworkUrl,
-                    widthPx = cardW.coerceAtLeast(24f),
-                    heightPx = cardH.coerceAtLeast(24f),
-                    center = center,
-                    scaleX = scaleX.coerceAtLeast(0.06f),
-                    scaleY = scaleY.coerceAtLeast(0.08f),
-                    alpha = alpha,
-                    edgeBlurPx = with(density) { edgeBlurDp.dp.toPx() },
-                    coreBlurPx = with(density) { coreBlurDp.dp.toPx() },
+                    widthPx = portraitCardW.coerceAtLeast(24f),
+                    heightPx = portraitCardH.coerceAtLeast(24f),
+                    center = activeCardCenter,
+                    scaleX = activeCardScaleX.coerceAtLeast(0.05f),
+                    scaleY = activeCardScaleY.coerceAtLeast(0.08f),
+                    alpha = activeCardAlpha,
+                    edgeBlurPx = with(density) { activeCardEdgeBlurDp.dp.toPx() },
+                    coreBlurPx = with(density) { activeCardCoreBlurDp.dp.toPx() },
                 )
             }
         }
@@ -551,6 +658,7 @@ uniform shader content;
 uniform float2 resolution;
 uniform float gather;
 uniform float rippleTime;
+uniform float bottomPortal;
 
 float3 diskBlur(float2 coord, float radius, float2 res) {
     float2 maxC = res - float2(1.0);
@@ -599,6 +707,20 @@ half4 main(float2 fragCoord) {
         float cornerL = 1.0 - smoothstep(0.0, 0.34, length(float2(uv.x * normScale.x, uv.y * normScale.y)));
         float cornerR = 1.0 - smoothstep(0.0, 0.34, length(float2((1.0 - uv.x) * normScale.x, uv.y * normScale.y)));
         whiteGlow += topBlob + (cornerL * cornerL + cornerR * cornerR) * 0.32 * gather;
+    }
+
+    if (bottomPortal > 0.001) {
+        float b2 = bottomPortal * bottomPortal;
+        float botPow = pow(clamp(uv.y, 0.0, 1.0), 5.0);
+        sampleUv.x += (uv.x - 0.5) * botPow * b2 * 0.22;
+        sampleUv.y = sampleUv.y - botPow * b2 * 0.045;
+        blurRadius += botPow * b2 * 20.0;
+
+        float2 botFlatUv = float2((uv.x - 0.5) * normScale.x * 0.72, (uv.y - 0.97) * normScale.y);
+        float botBlob = smoothstep(0.0, 0.55, pow(max(0.0, 1.0 - length(botFlatUv)), 14.0)) * 0.58 * bottomPortal;
+        float cornerBL = 1.0 - smoothstep(0.0, 0.36, length(float2(uv.x * normScale.x, (1.0 - uv.y) * normScale.y)));
+        float cornerBR = 1.0 - smoothstep(0.0, 0.36, length(float2((1.0 - uv.x) * normScale.x, (1.0 - uv.y) * normScale.y)));
+        whiteGlow += botBlob + (cornerBL * cornerBL + cornerBR * cornerBR) * 0.34 * bottomPortal;
     }
 
     float rippleBoost = 0.0;

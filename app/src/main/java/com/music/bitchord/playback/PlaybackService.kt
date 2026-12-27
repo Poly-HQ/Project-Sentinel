@@ -2402,7 +2402,7 @@ class PlaybackService : MediaLibraryService() {
             cancelCrossfade = { crossfade?.onSkipRequested() },
             onSilenceHaptics = { if (::musicHaptics.isInitialized) musicHaptics.flushPending() },
         )
-        NfcTapSync.attach(playerProvider = { player })
+        NfcTapSync.attach(context = this, playerProvider = { player })
     }
 
     /**

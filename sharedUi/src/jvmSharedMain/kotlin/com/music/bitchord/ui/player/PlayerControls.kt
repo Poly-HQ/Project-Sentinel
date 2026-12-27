@@ -176,29 +176,30 @@ private const val AUTOPLAY_TAP_WINDOW_MS = 700L
  * playing *out of*, in the words the caption uses.
  */
 @Composable
-internal fun playbackOriginText(song: Song, playedBy: String?): String =
-    playedBy?.let {
-        stringResource(Res.string.played_by, it)
-    } ?: song.radioName?.let {
-        stringResource(Res.string.playing_radio, it)
-    } ?: stringResource(
+internal fun playbackOriginText(song: Song, playedBy: String?): String {
+    if (playedBy != null) return stringResource(Res.string.played_by, playedBy)
+    if (song.radioName != null) return stringResource(Res.string.playing_radio, song.radioName!!)
+    if (song.playbackSourceType == PlaybackSourceType.SHARED_LINK &&
+        !song.playbackSourceId.isNullOrBlank() &&
+        song.playbackSourceId != song.videoId
+    ) {
+        return ""
+    }
+    return stringResource(
         Res.string.playing_from,
         song.playbackSource ?: song.albumName ?: stringResource(Res.string.queue),
     )
+}
 
-/**
- * The small caption naming what the player is playing out of — see
- * [playbackOriginText]. Tappable, back to that place.
- */
 @Composable
 internal fun PlaybackOriginCaption(
     text: String,
     onClick: () -> Unit,
     textAlign: TextAlign,
-    /** Inside the touch target, so it widens what a finger can hit. */
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
+    if (text.isBlank()) return
     val chrome = LocalPlayerChrome.current
     Text(
         text = text,

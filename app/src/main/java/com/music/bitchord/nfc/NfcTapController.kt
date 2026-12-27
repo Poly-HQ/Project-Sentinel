@@ -11,6 +11,7 @@ import android.nfc.cardemulation.CardEmulation
 import android.nfc.tech.IsoDep
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -28,6 +29,7 @@ import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.DetailPage
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.UiState
+import com.music.bitchord.ui.player.NfcPlayerRevealBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,8 +55,8 @@ data class NfcWarpState(
     val isDetailShare: Boolean = false,
     val artworkUrl: String = "",
     val trackTitle: String = "",
-    val accentColor: Int = 0xFFFFFFFF.toInt(),
-    val secondaryColor: Int = 0xFFFFFFFF.toInt(),
+    val accentColor: Int = 0xFFA855F7.toInt(),
+    val secondaryColor: Int = 0xFF38BDF8.toInt(),
     val bannerTitle: String? = null,
     val bannerSubtitle: String? = null,
     val showLeaveSync: Boolean = false,
@@ -72,6 +74,8 @@ object NfcTapController {
     private const val TAG = "SentinelNfcTap"
     private const val DEFAULT_ACCENT = 0xFFA855F7.toInt()
     private const val DEFAULT_SECONDARY = 0xFF38BDF8.toInt()
+    const val RECEIVER_IMPACT_MS = 2_120L
+    const val RECEIVER_MEET_REQUEST_MS = 1_660L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val burstCounter = AtomicLong(0L)
@@ -85,6 +89,9 @@ object NfcTapController {
     private val _miniPlayerImpact = MutableStateFlow(0L)
     val miniPlayerImpact: StateFlow<Long> = _miniPlayerImpact.asStateFlow()
 
+    private val _miniPlayerApproachGlow = MutableStateFlow(0f)
+    val miniPlayerApproachGlow: StateFlow<Float> = _miniPlayerApproachGlow.asStateFlow()
+
     private val _miniPlayerBounds = MutableStateFlow<Rect?>(null)
     val miniPlayerBounds: StateFlow<Rect?> = _miniPlayerBounds.asStateFlow()
 
@@ -97,8 +104,15 @@ object NfcTapController {
     private val _holdMiniPlayerSpawn = MutableStateFlow(false)
     val holdMiniPlayerSpawn: StateFlow<Boolean> = _holdMiniPlayerSpawn.asStateFlow()
 
+    private val _heldPreviousSong = MutableStateFlow<Song?>(null)
+    val heldPreviousSong: StateFlow<Song?> = _heldPreviousSong.asStateFlow()
+
     @Volatile
     var lastImpactAtMs: Long = 0L
+        private set
+
+    @Volatile
+    var lastTapReceivedElapsedMs: Long = 0L
         private set
 
     fun setPlayerSheetActive(active: Boolean) {
@@ -109,10 +123,23 @@ object NfcTapController {
         _miniPlayerBounds.value = bounds
     }
 
+    fun setMiniPlayerApproachGlow(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        if (_miniPlayerApproachGlow.value != clamped) {
+            _miniPlayerApproachGlow.value = clamped
+        }
+    }
+
     fun notifyMiniPlayerImpact(context: Context? = null) {
         lastImpactAtMs = System.currentTimeMillis()
+        val oldArt = _outgoingMiniArtUrl.value
         _holdMiniPlayerSpawn.value = false
+        _heldPreviousSong.value = null
+        _miniPlayerApproachGlow.value = 0f
         if (context != null) playImpactHaptic(context)
+        if (_playerSheetActive.value && !oldArt.isNullOrBlank()) {
+            NfcPlayerRevealBridge.trigger(oldArt)
+        }
         _miniPlayerImpact.value = System.nanoTime()
         revealClearJob?.cancel()
         revealClearJob = scope.launch {
@@ -124,6 +151,8 @@ object NfcTapController {
 
     fun clearMiniRevealHold() {
         _holdMiniPlayerSpawn.value = false
+        _heldPreviousSong.value = null
+        _miniPlayerApproachGlow.value = 0f
         _outgoingMiniArtUrl.value = null
         _pendingMiniRevealVideoId.value = null
     }
@@ -179,13 +208,16 @@ object NfcTapController {
         isPlaying: Boolean,
         positionProvider: () -> Long,
         detail: DetailPage?,
+        playerOpen: Boolean = _playerSheetActive.value,
     ) {
         currentSong = song
         currentPlaying = isPlaying
         currentPositionMs = positionProvider
         currentDetail = detail
-        val activeArt = if (!_playerSheetActive.value && detail != null) {
-            detail.thumbnailUrl ?: song?.thumbnailUrl.orEmpty()
+        _playerSheetActive.value = playerOpen
+        val activeArt = if (!playerOpen && detail != null) {
+            detail.thumbnailUrl ?: (detail.songs as? UiState.Success)?.data?.firstOrNull()?.thumbnailUrl
+                ?: song?.thumbnailUrl.orEmpty()
         } else {
             song?.thumbnailUrl ?: detail?.thumbnailUrl.orEmpty()
         }
@@ -202,8 +234,8 @@ object NfcTapController {
     }
 
     private fun isSharingDetailNow(): Boolean {
-        val detail = currentDetail ?: return false
         if (_playerSheetActive.value) return false
+        val detail = currentDetail ?: return false
         val id = detail.browseId
         if (id == "local:all" || id == "local:downloads" || id == "local:smb" || id == "local:webdav") {
             return false
@@ -214,7 +246,12 @@ object NfcTapController {
     fun isSendingMode(): Boolean = when (_ui.value.roleOverride) {
         NfcRoleOverride.SEND -> true
         NfcRoleOverride.RECEIVE -> false
-        NfcRoleOverride.AUTO -> currentPlaying || isSharingDetailNow() || ListenTogether.state.value.inParty
+        NfcRoleOverride.AUTO -> when {
+            ListenTogether.state.value.inParty -> true
+            _playerSheetActive.value -> currentSong != null
+            isSharingDetailNow() -> true
+            else -> currentPlaying
+        }
     }
 
     fun syncReaderMode(activity: Activity, active: Boolean, force: Boolean = false) {
@@ -313,21 +350,32 @@ object NfcTapController {
             )
         }
         if (isSharingDetailNow() && detail != null) {
-            val isLocalPlaylist = detail.browseId.startsWith("local:playlist:") ||
-                detail.browseId.startsWith("local:offline:")
+            val id = detail.browseId
             val songs = (detail.songs as? UiState.Success)?.data.orEmpty()
             val art = detail.thumbnailUrl ?: songs.firstOrNull()?.thumbnailUrl.orEmpty()
-            val playlistUrl = if (isLocalPlaylist && songs.isNotEmpty()) {
-                NfcTapSync.publishSharedPlaylist(detail.title, songs).orEmpty()
+            val isPersonalOrPrivateOnly = id.startsWith("local:playlist:") ||
+                id.startsWith("local:offline:") ||
+                id.startsWith("local:group:") ||
+                id == "VLLM" ||
+                id == "LM"
+            val canAttachLanSongs = songs.isNotEmpty() &&
+                (isPersonalOrPrivateOnly || detail.type == BrowseType.PLAYLIST || detail.type == BrowseType.ALBUM || id.startsWith("VL"))
+            val playlistUrl = if (canAttachLanSongs) {
+                NfcTapSync.publishSharedPlaylist(
+                    title = detail.title,
+                    subtitle = detail.subtitle,
+                    artworkUrl = art.ifBlank { null },
+                    songs = songs,
+                ).orEmpty()
             } else {
                 ""
             }
             return TapSharePayload(
                 mode = TapSharePayload.MODE_DETAIL,
-                browseId = detail.browseId,
+                browseId = id,
                 browseTitle = detail.title,
                 browseSubtitle = detail.subtitle,
-                browseType = if (isLocalPlaylist) "LOCAL_PLAYLIST" else detail.type.name,
+                browseType = if (isPersonalOrPrivateOnly) "SHARED_PLAYLIST" else detail.type.name,
                 artworkUrl = art,
                 lanSyncUrl = playlistUrl,
                 sentAtMs = System.currentTimeMillis(),
@@ -400,6 +448,8 @@ object NfcTapController {
             isDetailShare = sharingDetail,
             artworkUrl = art,
             trackTitle = songTitle,
+            accent = accentColor,
+            secondary = secondaryColor,
             title = "Shared with $receiverName",
             subtitle = songTitle,
             showLeave = !sharingDetail && NfcTapSync.session.value.active,
@@ -430,6 +480,8 @@ object NfcTapController {
             isDetailShare = sharingDetail,
             artworkUrl = art,
             trackTitle = title,
+            accent = accentColor,
+            secondary = secondaryColor,
             title = if (asSender) "Sending to Nearby Phone" else "Synced with Nearby Phone",
             subtitle = title,
             showLeave = NfcTapSync.session.value.active,
@@ -490,14 +542,18 @@ object NfcTapController {
                     Log.w(TAG, "ACK_BURST non-OK")
                 }
                 lastBurstAtMs = System.currentTimeMillis()
+                lastTapReceivedElapsedMs = SystemClock.elapsedRealtime()
                 val isDetail = payload.mode == TapSharePayload.MODE_DETAIL
                 val peer = payload.senderName.ifBlank { "Nearby phone" }
                 val sub = payload.title.ifBlank { payload.browseTitle.ifBlank { "Synced playback" } }
+                val incomingAccent = parseHexColor(payload.accentHex, DEFAULT_ACCENT)
+                val incomingSecondary = parseHexColor(payload.secondaryHex, DEFAULT_SECONDARY)
                 if (!isDetail && payload.videoId.isNotBlank()) {
-                    val hadRecent = currentSong != null
-                    _outgoingMiniArtUrl.value = currentSong?.thumbnailUrl
+                    val prev = currentSong
+                    _heldPreviousSong.value = prev
+                    _outgoingMiniArtUrl.value = prev?.thumbnailUrl
                     _pendingMiniRevealVideoId.value = payload.videoId
-                    _holdMiniPlayerSpawn.value = !hadRecent
+                    _holdMiniPlayerSpawn.value = (prev == null)
                 } else {
                     clearMiniRevealHold()
                 }
@@ -507,6 +563,8 @@ object NfcTapController {
                     isDetailShare = isDetail,
                     artworkUrl = payload.artworkUrl,
                     trackTitle = sub,
+                    accent = incomingAccent,
+                    secondary = incomingSecondary,
                     title = "Synced with $peer",
                     subtitle = sub,
                     showLeave = !isDetail && payload.lanSyncUrl.isNotBlank(),
@@ -529,6 +587,8 @@ object NfcTapController {
         isDetailShare: Boolean,
         artworkUrl: String,
         trackTitle: String,
+        accent: Int,
+        secondary: Int,
         title: String,
         subtitle: String,
         showLeave: Boolean,
@@ -543,14 +603,18 @@ object NfcTapController {
             isDetailShare = isDetailShare,
             artworkUrl = artworkUrl,
             trackTitle = trackTitle,
+            accentColor = accent,
+            secondaryColor = secondary,
             bannerTitle = title,
             bannerSubtitle = subtitle,
             showLeaveSync = showLeave,
         )
         clearJob?.cancel()
         clearJob = scope.launch {
-            delay(if (isSender) 2_500L else 3_150L)
+            delay(if (isSender) 2_350L else 2_900L)
             _holdMiniPlayerSpawn.value = false
+            _heldPreviousSong.value = null
+            _miniPlayerApproachGlow.value = 0f
             _warp.update { state ->
                 if (state.burstId == id) NfcWarpState() else state
             }
@@ -633,7 +697,7 @@ object NfcTapController {
                 if (isSender) {
                     builder.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.95f, 520)
                 } else {
-                    builder.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.90f, 1_100)
+                    builder.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.90f, 1_050)
                 }
                 vib.vibrate(builder.compose())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

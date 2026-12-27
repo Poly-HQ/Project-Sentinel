@@ -504,6 +504,8 @@ fun MiniPlayer(
             .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
     }
     val nfcImpactId by NfcTapController.miniPlayerImpact.collectAsStateWithLifecycle()
+    val nfcApproachGlowState = NfcTapController.miniPlayerApproachGlow.collectAsStateWithLifecycle()
+    val nfcWarpState = NfcTapController.warp.collectAsStateWithLifecycle()
     val outgoingNfcArtUrl by NfcTapController.outgoingMiniArtUrl.collectAsStateWithLifecycle()
     val pendingNfcRevealVid by NfcTapController.pendingMiniRevealVideoId.collectAsStateWithLifecycle()
     val freshImpactOnMount = remember {
@@ -572,10 +574,23 @@ fun MiniPlayer(
     val mainCardSurfaceModifier: Modifier = if (usePrismal) {
         val auraBackdrop = rememberPrismalCanvasSource {
             drawMiniAuraBlooms(mainAura, intensity = 1.15f)
-            val glow = nfcImpactGlow.value
+            val approach = nfcApproachGlowState.value
+            val glow = maxOf(nfcImpactGlow.value, approach * 0.72f)
             if (glow > 0.005f) {
                 val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                val radius = size.width * 0.72f
+                val radius = size.width * 0.74f
+                val warpAccent = Color(nfcWarpState.value.accentColor)
+                if (approach > 0.01f) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0f to warpAccent.copy(alpha = 0.78f * approach),
+                            0.55f to warpAccent.copy(alpha = 0.34f * approach),
+                            1f to Color.Transparent,
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = size.width * 0.68f,
+                        ),
+                    )
+                }
                 drawRect(
                     brush = Brush.radialGradient(
                         0f to Color.White.copy(alpha = 0.96f * glow),
@@ -731,11 +746,23 @@ fun MiniPlayer(
                 precomputed = mainAura,
             )
             Canvas(modifier = Modifier.matchParentSize()) {
-                val glow = nfcImpactGlow.value
+                val approach = nfcApproachGlowState.value
+                val glow = maxOf(nfcImpactGlow.value, approach * 0.65f)
                 if (glow > 0.005f) {
                     val g2 = glow * glow
                     val center = Offset(size.width * 0.5f, size.height * 0.5f)
                     val r = maxOf(size.width * 0.62f, size.height * 1.4f)
+                    if (approach > 0.01f) {
+                        val warpAccent = Color(nfcWarpState.value.accentColor)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0f to warpAccent.copy(alpha = (if (usePrismal) 0.28f else 0.42f) * approach),
+                                0.62f to Color.Transparent,
+                                center = Offset(size.width * 0.5f, 0f),
+                                radius = size.width * 0.64f,
+                            ),
+                        )
+                    }
                     drawRect(
                         brush = Brush.radialGradient(
                             0f to Color.White.copy(alpha = (if (usePrismal) 0.34f else 0.56f) * glow),

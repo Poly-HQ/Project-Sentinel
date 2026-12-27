@@ -2204,9 +2204,9 @@ private fun BitChordApp(
         player.song?.videoId,
         player.song?.thumbnailUrl,
         player.isPlaying,
-        detailStack.lastOrNull()?.browseId,
-        detailStack.lastOrNull()?.thumbnailUrl,
-        detailStack.lastOrNull()?.songs,
+        detail?.browseId,
+        detail?.thumbnailUrl,
+        detail?.songs,
         showNowPlaying,
         nfcSheetActive,
         nfcUi.roleOverride,
@@ -2216,7 +2216,8 @@ private fun BitChordApp(
             song = player.song,
             isPlaying = player.isPlaying,
             positionProvider = { controller?.currentPosition ?: 0L },
-            detail = detailStack.lastOrNull(),
+            detail = detail,
+            playerOpen = showNowPlaying || nfcSheetActive,
         )
         NfcTapController.findActivity(context)?.let { act ->
             NfcTapController.syncReaderMode(act, active = true, force = true)
@@ -2225,15 +2226,11 @@ private fun BitChordApp(
 
     var lastSyncedVideoId by remember { mutableStateOf<String?>(null) }
     var guestSyncArmed by remember { mutableStateOf(false) }
-    var guestWasPlaying by remember { mutableStateOf(false) }
-    var lastRemotePlaying by remember { mutableStateOf<Boolean?>(null) }
 
-    LaunchedEffect(player.isPlaying, player.song?.videoId) {
+    LaunchedEffect(player.song?.videoId) {
         val syncState = NfcTapSync.session.value
         if (!syncState.active || syncState.isHost) {
             guestSyncArmed = false
-            guestWasPlaying = false
-            lastRemotePlaying = null
             return@LaunchedEffect
         }
         if (guestSyncArmed) {
@@ -2241,15 +2238,6 @@ private fun BitChordApp(
             if (activeVid != null && lastSyncedVideoId != null && activeVid != lastSyncedVideoId) {
                 NfcTapSync.disconnect()
                 guestSyncArmed = false
-                guestWasPlaying = false
-                return@LaunchedEffect
-            }
-            if (player.isPlaying) {
-                guestWasPlaying = true
-            } else if (guestWasPlaying && lastRemotePlaying != false) {
-                NfcTapSync.disconnect()
-                guestSyncArmed = false
-                guestWasPlaying = false
             }
         }
     }
@@ -2259,6 +2247,8 @@ private fun BitChordApp(
         val session = controller ?: return@LaunchedEffect
         NfcTapController.consumeIncoming()
         scope.launch {
+            val tapElapsed = NfcTapController.lastTapReceivedElapsedMs
+                .takeIf { it > 0L } ?: android.os.SystemClock.elapsedRealtime()
             when (payload.mode) {
                 TapSharePayload.MODE_PARTY -> {
                     if (payload.partyCode.isNotBlank()) {
@@ -2267,23 +2257,40 @@ private fun BitChordApp(
                     }
                 }
                 TapSharePayload.MODE_DETAIL -> {
-                    if (payload.browseType == "LOCAL_PLAYLIST" && payload.lanSyncUrl.isNotBlank()) {
-                        val fetched = NfcTapSync.fetchSharedPlaylist(context, payload.lanSyncUrl)
-                        kotlinx.coroutines.delay(1_850L)
-                        if (fetched != null && fetched.second.isNotEmpty()) {
-                            val (title, songs) = fetched
-                            val saved = com.music.bitchord.data.spotify.LocalPlaylistStore.savePlaylist(title, songs)
-                            dismissPlayer()
-                            viewModel.openDetail(
-                                browseId = saved.browseId,
-                                title = saved.title,
-                                subtitle = "${songs.size} songs",
-                                thumbnailUrl = songs.firstOrNull()?.thumbnailUrl ?: payload.artworkUrl.ifBlank { null },
-                                type = BrowseType.PLAYLIST,
-                            )
+                    val isDirectShared = payload.browseType == "SHARED_PLAYLIST" || payload.browseType == "LOCAL_PLAYLIST"
+                    var sharedFallback: com.music.bitchord.nfc.SharedPlaylistPayload? = null
+                    var useRemote = !isDirectShared && payload.browseId.isNotBlank()
+                    if (isDirectShared && payload.lanSyncUrl.isNotBlank()) {
+                        sharedFallback = NfcTapSync.fetchSharedPlaylist(context, payload.lanSyncUrl)
+                    } else if (useRemote && payload.lanSyncUrl.isNotBlank() &&
+                        (payload.browseType == BrowseType.PLAYLIST.name || payload.browseId.startsWith("VL"))
+                    ) {
+                        val remoteSongs = YtMusicRepository.browseSongs(payload.browseId).getOrNull()?.songs
+                        if (remoteSongs.isNullOrEmpty()) {
+                            sharedFallback = NfcTapSync.fetchSharedPlaylist(context, payload.lanSyncUrl)
+                            if (sharedFallback != null && sharedFallback.songs.isNotEmpty()) {
+                                useRemote = false
+                            }
                         }
+                    }
+                    val waitDetail = (tapElapsed + 1_780L - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 1_900L)
+                    if (waitDetail > 0L) kotlinx.coroutines.delay(waitDetail)
+                    if (!useRemote && sharedFallback != null && sharedFallback.songs.isNotEmpty()) {
+                        val saved = com.music.bitchord.data.spotify.LocalPlaylistStore.saveOrUpdateSharedPlaylist(
+                            sharedFallback.title,
+                            sharedFallback.songs,
+                        )
+                        dismissPlayer()
+                        viewModel.openDetail(
+                            browseId = saved.browseId,
+                            title = saved.title,
+                            subtitle = sharedFallback.subtitle.ifBlank { "${sharedFallback.songs.size} songs" },
+                            thumbnailUrl = sharedFallback.artworkUrl
+                                ?: sharedFallback.songs.firstOrNull()?.thumbnailUrl
+                                ?: payload.artworkUrl.ifBlank { null },
+                            type = BrowseType.PLAYLIST,
+                        )
                     } else if (payload.browseId.isNotBlank()) {
-                        kotlinx.coroutines.delay(1_750L)
                         dismissPlayer()
                         viewModel.openDetail(
                             browseId = payload.browseId,
@@ -2303,9 +2310,8 @@ private fun BitChordApp(
                             thumbnailUrl = payload.artworkUrl.ifBlank { null },
                         )
                         val peer = payload.senderName.ifBlank { "Nearby" }
+                        val startedInPlayer = showNowPlaying
                         guestSyncArmed = false
-                        guestWasPlaying = false
-                        lastRemotePlaying = payload.playing
                         lastSyncedVideoId = payload.videoId
                         if (payload.lanSyncUrl.isNotBlank()) {
                             NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
@@ -2316,29 +2322,33 @@ private fun BitChordApp(
                             currentTimeline = currentTimeline,
                             currentIndex = session.currentMediaItemIndex,
                             tappedSong = quickSong,
-                            source = QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId),
+                            source = QueueSource(peer, PlaybackSourceType.SHARED_LINK, quickSong.videoId),
                         )
                         session.prepareSongsPaused(oneOffQueue, 0, payload.posMs.coerceAtLeast(0L))
-                        scope.launch {
-                            kotlinx.coroutines.delay(3_750L)
-                            if (NfcTapController.warp.value.phase == com.music.bitchord.nfc.NfcWarpPhase.IDLE) {
-                                showNowPlaying = true
-                            } else {
-                                kotlinx.coroutines.delay(450L)
+                        if (!startedInPlayer) {
+                            scope.launch {
+                                val openDelay = (tapElapsed + 3_500L - android.os.SystemClock.elapsedRealtime()).coerceIn(600L, 3_600L)
+                                kotlinx.coroutines.delay(openDelay)
                                 showNowPlaying = true
                             }
                         }
+                        val targetImpactElapsed = tapElapsed + NfcTapController.RECEIVER_IMPACT_MS
+                        val earliestMeetElapsed = tapElapsed + NfcTapController.RECEIVER_MEET_REQUEST_MS
                         val locked = if (payload.lanSyncUrl.isNotBlank()) {
-                            NfcTapSync.lockAndPlayMeet(payload.videoId)
+                            NfcTapSync.lockAndPlayMeet(
+                                videoId = payload.videoId,
+                                earliestMeetRequestElapsedMs = earliestMeetElapsed,
+                                targetPlayElapsedMs = targetImpactElapsed,
+                                alwaysPlayOnTransfer = true,
+                            )
                         } else false
                         if (!locked) {
+                            val remain = (targetImpactElapsed - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 2_200L)
+                            if (remain > 0L) kotlinx.coroutines.delay(remain)
                             runCatching {
                                 session.seekTo(payload.posMs.coerceAtLeast(0L))
-                                if (payload.playing) session.play() else session.pause()
+                                session.play()
                             }
-                            guestWasPlaying = payload.playing
-                        } else {
-                            guestWasPlaying = NfcTapSync.remoteState.value?.playing ?: payload.playing
                         }
                         guestSyncArmed = true
                     }
@@ -2352,12 +2362,10 @@ private fun BitChordApp(
         val session = controller ?: return@LaunchedEffect
         val syncState = NfcTapSync.session.value
         if (!syncState.active || syncState.isHost) return@LaunchedEffect
-        val prevRemotePlaying = lastRemotePlaying
-        lastRemotePlaying = remote.playing
+        if (!remote.playing) return@LaunchedEffect
         val currentId = session.currentMediaItem?.mediaId
         if (remote.videoId.isNotBlank() && remote.videoId != currentId && remote.videoId != lastSyncedVideoId) {
             guestSyncArmed = false
-            guestWasPlaying = false
             lastSyncedVideoId = remote.videoId
             val song = Song(
                 videoId = remote.videoId,
@@ -2373,31 +2381,18 @@ private fun BitChordApp(
                     currentTimeline = currentTimeline,
                     currentIndex = session.currentMediaItemIndex,
                     tappedSong = song,
-                    source = QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId),
+                    source = QueueSource(peer, PlaybackSourceType.SHARED_LINK, song.videoId),
                 )
                 session.prepareSongsPaused(oneOffQueue, 0, remote.anchorPosMs.coerceAtLeast(0L))
                 if (!NfcTapSync.session.value.active || NfcTapSync.session.value.isHost) return@launch
-                val locked = NfcTapSync.lockAndPlayMeet(remote.videoId)
-                if (!locked && remote.playing) {
+                val locked = NfcTapSync.lockAndPlayMeet(
+                    videoId = remote.videoId,
+                    alwaysPlayOnTransfer = true,
+                )
+                if (!locked) {
                     runCatching { session.play() }
-                    guestWasPlaying = true
-                } else {
-                    guestWasPlaying = remote.playing
                 }
                 guestSyncArmed = true
-            }
-            return@LaunchedEffect
-        }
-        if (currentId == remote.videoId && session.playbackState == androidx.media3.common.Player.STATE_READY) {
-            if (prevRemotePlaying == true && !remote.playing && session.isPlaying) {
-                NfcTapSync.resetPlaybackSpeed()
-                session.pause()
-                guestWasPlaying = false
-            } else if (prevRemotePlaying == false && remote.playing && !session.isPlaying) {
-                val target = remote.expectedPosMs(NfcTapSync.hostNowMs())
-                if (NfcTapSync.isClockCalibrated()) session.seekTo(target)
-                session.play()
-                guestWasPlaying = true
             }
         }
     }
@@ -4816,7 +4811,12 @@ private fun BitChordApp(
                     ) {
                         QueueActionNoticeHost(queueNotice)
                         val holdMiniSpawn by NfcTapController.holdMiniPlayerSpawn.collectAsStateWithLifecycle()
-                        val visibleMiniSong = player.song.takeUnless { holdMiniSpawn }
+                        val heldNfcMiniSong by NfcTapController.heldPreviousSong.collectAsStateWithLifecycle()
+                        val visibleMiniSong = when {
+                            holdMiniSpawn -> null
+                            heldNfcMiniSong != null -> heldNfcMiniSong
+                            else -> player.song
+                        }
                         visibleMiniSong?.let { song ->
                             MiniPlayer(
                                 song = song,
@@ -5456,8 +5456,9 @@ private fun BitChordApp(
                             if (reduceDynamicBlur) Modifier else Modifier.hazeSource(playerMenuHaze),
                         ),
                     ) {
+                        val heldNfcPlayerSong by NfcTapController.heldPreviousSong.collectAsStateWithLifecycle()
                         CompositionLocalProvider(LocalPlayerDock provides activeDock) {
-                            nowPlaying(playerSong)
+                            nowPlaying(heldNfcPlayerSong ?: playerSong)
                         }
                     }
                     IosMenuPopover(
