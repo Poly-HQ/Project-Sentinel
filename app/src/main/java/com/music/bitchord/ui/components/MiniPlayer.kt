@@ -49,9 +49,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import com.music.bitchord.ui.player.rememberArtworkAuraColors
@@ -65,6 +67,8 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -86,6 +90,7 @@ import com.music.bitchord.ui.player.rememberPlayerSkipMotion
 import com.music.bitchord.ui.player.PlayerPlayPauseGlyph
 import com.music.bitchord.ui.player.rememberPlayerPlayPauseMotion
 import com.music.bitchord.ui.player.AndroidMusicVideo
+import com.music.bitchord.ui.player.androidAutoMixIncomingReveal
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.animation.core.animateDpAsState
@@ -498,9 +503,99 @@ fun MiniPlayer(
             )
             .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
     }
+    val nfcImpactId by NfcTapController.miniPlayerImpact.collectAsStateWithLifecycle()
+    val outgoingNfcArtUrl by NfcTapController.outgoingMiniArtUrl.collectAsStateWithLifecycle()
+    val pendingNfcRevealVid by NfcTapController.pendingMiniRevealVideoId.collectAsStateWithLifecycle()
+    val freshImpactOnMount = remember {
+        val age = System.currentTimeMillis() - NfcTapController.lastImpactAtMs
+        NfcTapController.lastImpactAtMs > 0L && age in 0L..650L
+    }
+    var handledImpactId by remember {
+        mutableStateOf(if (freshImpactOnMount) -1L else NfcTapController.miniPlayerImpact.value)
+    }
+    val jellyScaleX = remember { Animatable(if (freshImpactOnMount) 0.86f else 1f) }
+    val jellyScaleY = remember { Animatable(if (freshImpactOnMount) 0.78f else 1f) }
+    val jellyDropPx = remember { Animatable(if (freshImpactOnMount) 30f else 0f) }
+    val nfcImpactGlow = remember { Animatable(if (freshImpactOnMount) 1f else 0f) }
+    val nfcRevealProgress = remember { Animatable(1f) }
+    var nfcRevealGen by remember { mutableStateOf(0L) }
+    var nfcRevealOldArt by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(song.videoId, outgoingNfcArtUrl, pendingNfcRevealVid) {
+        if (pendingNfcRevealVid == song.videoId && !outgoingNfcArtUrl.isNullOrBlank()) {
+            nfcRevealOldArt = outgoingNfcArtUrl
+            if (nfcRevealProgress.value >= 0.99f && System.currentTimeMillis() - NfcTapController.lastImpactAtMs > 650L) {
+                nfcRevealProgress.snapTo(0f)
+            }
+        } else if (pendingNfcRevealVid != song.videoId) {
+            nfcRevealOldArt = null
+            nfcRevealProgress.snapTo(1f)
+        }
+    }
+
+    LaunchedEffect(nfcImpactId) {
+        val shouldTrigger = (nfcImpactId > 0L && nfcImpactId != handledImpactId) ||
+            (handledImpactId == -1L && freshImpactOnMount)
+        if (shouldTrigger) {
+            handledImpactId = nfcImpactId
+            launch {
+                jellyScaleX.snapTo(1.095f)
+                jellyScaleX.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 400f))
+            }
+            launch {
+                jellyScaleY.snapTo(0.85f)
+                jellyScaleY.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 400f))
+            }
+            launch {
+                jellyDropPx.snapTo(24f)
+                jellyDropPx.animateTo(0f, spring(dampingRatio = 0.38f, stiffness = 400f))
+            }
+            launch {
+                nfcImpactGlow.snapTo(1f)
+                nfcImpactGlow.animateTo(0f, tween(920, easing = FastOutSlowInEasing))
+            }
+            if (nfcRevealOldArt != null) {
+                nfcRevealGen++
+                launch {
+                    nfcRevealProgress.snapTo(0f)
+                    nfcRevealProgress.animateTo(1f, tween(850, easing = FastOutSlowInEasing))
+                    nfcRevealOldArt = null
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { NfcTapController.updateMiniPlayerBounds(null) }
+    }
+
     val mainCardSurfaceModifier: Modifier = if (usePrismal) {
         val auraBackdrop = rememberPrismalCanvasSource {
             drawMiniAuraBlooms(mainAura, intensity = 1.15f)
+            val glow = nfcImpactGlow.value
+            if (glow > 0.005f) {
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                val radius = size.width * 0.72f
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0f to Color.White.copy(alpha = 0.96f * glow),
+                        0.45f to Color.White.copy(alpha = 0.55f * glow),
+                        1f to Color.White.copy(alpha = 0.16f * glow),
+                        center = center,
+                        radius = radius,
+                    ),
+                )
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        0f to Color.White.copy(alpha = 0.5f * glow),
+                        0.5f to Color.White.copy(alpha = 1.0f * glow),
+                        1f to Color.White.copy(alpha = 0.5f * glow),
+                    ),
+                    start = Offset(0f, 3f),
+                    end = Offset(size.width, 3f),
+                    strokeWidth = 10f,
+                )
+            }
         }
         val mergedMiniBackdrop = rememberPrismalMergedSource(pageBackdrop!!, auraBackdrop)
         Modifier
@@ -614,31 +709,12 @@ fun MiniPlayer(
                 MiniPlayerPreviewRow(song = previousSong, modifier = Modifier.fillMaxWidth())
             }
         }
-        val nfcImpactId by NfcTapController.miniPlayerImpact.collectAsStateWithLifecycle()
-        var handledImpactId by remember { mutableStateOf(NfcTapController.miniPlayerImpact.value) }
-        val jellyScaleX = remember { Animatable(1f) }
-        val jellyScaleY = remember { Animatable(1f) }
-        val jellyDropPx = remember { Animatable(0f) }
-        LaunchedEffect(nfcImpactId) {
-            if (nfcImpactId > 0L && nfcImpactId != handledImpactId) {
-                handledImpactId = nfcImpactId
-                launch {
-                    jellyScaleX.snapTo(1.095f)
-                    jellyScaleX.animateTo(1f, spring(dampingRatio = 0.36f, stiffness = 400f))
-                }
-                launch {
-                    jellyScaleY.snapTo(0.85f)
-                    jellyScaleY.animateTo(1f, spring(dampingRatio = 0.34f, stiffness = 400f))
-                }
-                launch {
-                    jellyDropPx.snapTo(24f)
-                    jellyDropPx.animateTo(0f, spring(dampingRatio = 0.38f, stiffness = 400f))
-                }
-            }
-        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    NfcTapController.updateMiniPlayerBounds(coords.boundsInRoot())
+                }
                 .graphicsLayer {
                     translationX = offset
                     translationY = jellyDropPx.value
@@ -654,6 +730,32 @@ fun MiniPlayer(
                 intensity = if (usePrismal) 0.48f else 1f,
                 precomputed = mainAura,
             )
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val glow = nfcImpactGlow.value
+                if (glow > 0.005f) {
+                    val g2 = glow * glow
+                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                    val r = maxOf(size.width * 0.62f, size.height * 1.4f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = (if (usePrismal) 0.34f else 0.56f) * glow),
+                            0.55f to Color.White.copy(alpha = (if (usePrismal) 0.14f else 0.24f) * g2),
+                            1f to Color.Transparent,
+                            center = center,
+                            radius = r,
+                        ),
+                    )
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.92f * glow),
+                            0.5f to Color.White.copy(alpha = 0.42f * glow),
+                            1f to Color.White.copy(alpha = 0.78f * glow),
+                        ),
+                        cornerRadius = CornerRadius(18.dp.toPx()),
+                        style = Stroke(width = 2.2.dp.toPx()),
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -686,7 +788,26 @@ fun MiniPlayer(
                     .thumbnailBorder(artShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                MiniPlayerArtwork(song, autoMixArtwork)
+                val activeOldArt = nfcRevealOldArt
+                if (!activeOldArt.isNullOrBlank()) {
+                    AsyncImage(
+                        model = activeOldArt.artworkAt(ROW_ART_PX),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    val revealMod = androidAutoMixIncomingReveal(
+                        eased = { nfcRevealProgress.value },
+                        reducedMotion = { reduceAnimation },
+                        generation = nfcRevealGen,
+                        blurEnabled = true,
+                    )
+                    Box(modifier = Modifier.fillMaxSize().then(revealMod)) {
+                        MiniPlayerArtwork(song, autoMixArtwork)
+                    }
+                } else {
+                    MiniPlayerArtwork(song, autoMixArtwork)
+                }
                 if (showsPicture) {
                     AndroidMusicVideo(
                         videoId = song.videoId,

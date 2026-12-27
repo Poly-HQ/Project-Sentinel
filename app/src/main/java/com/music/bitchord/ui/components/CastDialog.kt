@@ -62,6 +62,7 @@ import com.music.bitchord.playback.cast.TvKaraokeServer
 import com.music.bitchord.nfc.NfcRoleOverride
 import com.music.bitchord.nfc.NfcTapController
 import com.music.bitchord.nfc.NfcTapSync
+import com.music.bitchord.nfc.NfcWarpPhase
 import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
@@ -79,6 +80,7 @@ fun CastDialog(
     val tvState by TvKaraokeServer.state.collectAsStateWithLifecycle()
     val nfcUi by NfcTapController.ui.collectAsStateWithLifecycle()
     val nfcIncoming by NfcTapController.incoming.collectAsStateWithLifecycle()
+    val nfcWarp by NfcTapController.warp.collectAsStateWithLifecycle()
     val tapSync by NfcTapSync.session.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     var picked by remember { mutableStateOf(false) }
@@ -90,8 +92,8 @@ fun CastDialog(
     LaunchedEffect(Unit) {
         TvKaraokeServer.scanTvs(context)
     }
-    LaunchedEffect(nfcIncoming) {
-        if (nfcIncoming != null) onDismiss()
+    LaunchedEffect(nfcIncoming, nfcWarp.phase) {
+        if (nfcIncoming != null || nfcWarp.phase == NfcWarpPhase.BURST) onDismiss()
     }
     LaunchedEffect(cast.connectedName, picked) {
         if (picked && cast.connectedName != null) onDismiss()

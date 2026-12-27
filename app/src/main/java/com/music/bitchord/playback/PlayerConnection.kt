@@ -1098,6 +1098,49 @@ suspend fun MediaController.playSongs(songs: List<Song>, startIndex: Int) {
     play()
 }
 
+suspend fun MediaController.prepareSongsPaused(
+    songs: List<Song>,
+    startIndex: Int,
+    startPositionMs: Long = 0L,
+) {
+    if (songs.isEmpty()) return
+    sendCustomCommand(
+        SessionCommand(ACTION_CLEAR_BOUNDED_CONTEXT, Bundle.EMPTY),
+        Bundle.EMPTY,
+    ).await()
+    val shuffled = QueueShuffle.enabled.value
+    val items = withContext(Dispatchers.Default) {
+        val songsWithIds = songs.map { song ->
+            if (song.queueEntryId == null) song.copy(queueEntryId = java.util.UUID.randomUUID().toString()) else song
+        }
+        val contextEntries = songsWithIds.filter { it.queueTier == QueueTier.CONTEXT }
+        val canonicalIndexMap = contextEntries.mapIndexed { idx, s -> s.queueEntryId!! to idx }.toMap()
+
+        val queue = if (shuffled) {
+            QueueShuffle.startingOrder(songsWithIds, startIndex.coerceIn(songsWithIds.indices))
+        } else {
+            songsWithIds
+        }
+        val mediaItems = queue.map { song ->
+            val item = song.toMediaItem()
+            val cIndex = if (song.queueTier == QueueTier.CONTEXT) {
+                canonicalIndexMap[song.queueEntryId]
+            } else null
+            if (cIndex != null) QueueShuffle.withQueueMetadata(item, newCanonicalIndex = cIndex) else item
+        }
+
+        val canonicalMediaItems = contextEntries.mapIndexed { idx, s ->
+            QueueShuffle.withQueueMetadata(s.toMediaItem(), newCanonicalIndex = idx)
+        }
+        QueueShuffle.setCanonicalContext(canonicalMediaItems)
+
+        mediaItems
+    }
+    pause()
+    setMediaItems(items, queueStartIndex(startIndex, items.size, shuffled), startPositionMs.coerceAtLeast(0L))
+    prepare()
+}
+
 /**
  * The selected track is moved to the head when a new queue is shuffled, so
  * playback must begin there rather than at its index in the unshuffled list.
