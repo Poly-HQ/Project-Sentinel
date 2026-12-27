@@ -328,14 +328,16 @@ dependencies {
     // foundation depends on ui, not the reverse — and this exact pairing was
     // already in effect (foundation was reaching 1.10.0 transitively through
     // the liquid-glass library before that dependency was removed).
-    implementation("androidx.compose.foundation:foundation:1.10.0")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-util")
+    implementation("androidx.compose.runtime:runtime:1.11.4")
+    implementation("androidx.compose.foundation:foundation:1.11.4")
+    implementation("androidx.compose.animation:animation:1.11.4")
+    implementation("androidx.compose.ui:ui:1.11.4")
+    implementation("androidx.compose.ui:ui-graphics:1.11.4")
+    implementation("androidx.compose.ui:ui-util:1.11.4")
     implementation("com.github.styropyr0.PrismalAGSL:Prismal-android:v1.0.9") {
         isTransitive = false
     }
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.ui:ui-tooling-preview:1.11.4")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
@@ -351,7 +353,7 @@ dependencies {
     // Spotify's sign-in: client hints, the X-Requested-With allowlist and a
     // document-start script, none of which the platform WebView API exposes.
     implementation("androidx.webkit:webkit:1.14.0")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-tooling:1.11.4")
 
     // ---- Media playback: Media3 / ExoPlayer ----
     implementation("androidx.media3:media3-exoplayer:1.11.1")
