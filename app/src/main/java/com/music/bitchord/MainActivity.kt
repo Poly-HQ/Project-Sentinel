@@ -308,9 +308,8 @@ import com.music.bitchord.ui.components.backdrop.backdrops.snapshotBackdropSourc
 import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.LocalPrismalBackdrop
 import com.music.bitchord.ui.components.LocalPrismalGlassEnabled
+import com.music.bitchord.ui.components.prismalGlassSurface
 import com.styropyr0.prismal.PrismalGlass
-import com.styropyr0.prismal.drawPrismalGlass
-import com.styropyr0.prismal.effects.applyPrismalGlassEffects
 import com.styropyr0.prismal.shapes.PrismalCapsule
 import com.styropyr0.prismal.sources.prismalGlassLayer
 import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
@@ -3699,24 +3698,14 @@ private fun BitChordApp(
                                     )
                                     val homeChipGlass: (@Composable () -> Modifier)? = if (homePrismalEnabled) {
                                         {
-                                            val density = LocalDensity.current
-                                            val tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)
-                                            Modifier.drawPrismalGlass(
+                                            Modifier.prismalGlassSurface(
                                                 backdrop = homeFeedBackdrop,
                                                 shape = { PrismalCapsule() },
-                                                effects = {
-                                                    applyPrismalGlassEffects(
-                                                        density = density,
-                                                        adaptiveLuminance = false,
-                                                        luminance = 0.5f,
-                                                        blurRadiusPx = with(density) { 5.dp.toPx() },
-                                                        refractionHeightPx = with(density) { 12.dp.toPx() },
-                                                        refractionAmountPx = with(density) { 24.dp.toPx() },
-                                                        chromaticAberration = 0.35f,
-                                                        useVibrancy = true,
-                                                    )
-                                                },
-                                                onDrawSurface = { drawRect(tint) },
+                                                blurDp = 1.5.dp,
+                                                refractionHeightDp = 15.dp,
+                                                refractionAmountDp = 32.dp,
+                                                chromaticAberration = 0.5f,
+                                                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.18f),
                                             )
                                         }
                                     } else {

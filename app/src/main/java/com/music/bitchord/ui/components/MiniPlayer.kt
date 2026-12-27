@@ -415,11 +415,11 @@ fun MiniPlayer(
         Modifier
             .prismalGlassSurface(
                 shape = { PrismalRoundedRectangle(18.dp) },
-                blurDp = 5.dp,
-                refractionHeightDp = 12.dp,
-                refractionAmountDp = 22.dp,
-                chromaticAberration = 0.25f,
-                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+                blurDp = 2.dp,
+                refractionHeightDp = 16.dp,
+                refractionAmountDp = 32.dp,
+                chromaticAberration = 0.45f,
+                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.24f),
             )
             .clip(shape)
     } else {
@@ -446,11 +446,11 @@ fun MiniPlayer(
             .prismalGlassSurface(
                 backdrop = mergedMiniBackdrop,
                 shape = { PrismalRoundedRectangle(18.dp) },
-                blurDp = 6.dp,
-                refractionHeightDp = 14.dp,
-                refractionAmountDp = 26.dp,
-                chromaticAberration = 0.35f,
-                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.36f),
+                blurDp = 2.dp,
+                refractionHeightDp = 18.dp,
+                refractionAmountDp = 36.dp,
+                chromaticAberration = 0.52f,
+                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
             )
             .clip(shape)
     } else {

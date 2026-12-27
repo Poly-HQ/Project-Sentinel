@@ -13,6 +13,7 @@ import com.styropyr0.prismal.PrismalBackdrop
 import com.styropyr0.prismal.drawPrismalGlass
 import com.styropyr0.prismal.effects.applyPrismalGlassEffects
 import com.styropyr0.prismal.sources.PrismalGlassLayer
+import com.styropyr0.prismal.specular.PrismalSpecular
 
 val LocalPrismalBackdrop = staticCompositionLocalOf<PrismalGlassLayer?> { null }
 
@@ -21,11 +22,13 @@ val LocalPrismalGlassEnabled = staticCompositionLocalOf { false }
 @Composable
 fun Modifier.prismalGlassSurface(
     shape: () -> Shape,
-    blurDp: Dp = 5.dp,
-    refractionHeightDp: Dp = 12.dp,
-    refractionAmountDp: Dp = 22.dp,
-    chromaticAberration: Float = 0.25f,
-    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+    blurDp: Dp = 2.dp,
+    refractionHeightDp: Dp = 16.dp,
+    refractionAmountDp: Dp = 34.dp,
+    chromaticAberration: Float = 0.48f,
+    depthEffect: Boolean = true,
+    specular: (() -> PrismalSpecular?)? = { PrismalSpecular(width = 0.85.dp, alpha = 0.95f) },
+    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
 ): Modifier {
     val backdrop = LocalPrismalBackdrop.current ?: return this
     return this.prismalGlassSurface(
@@ -35,6 +38,8 @@ fun Modifier.prismalGlassSurface(
         refractionHeightDp = refractionHeightDp,
         refractionAmountDp = refractionAmountDp,
         chromaticAberration = chromaticAberration,
+        depthEffect = depthEffect,
+        specular = specular,
         tint = tint,
     )
 }
@@ -43,17 +48,20 @@ fun Modifier.prismalGlassSurface(
 fun Modifier.prismalGlassSurface(
     backdrop: PrismalBackdrop,
     shape: () -> Shape,
-    blurDp: Dp = 5.dp,
-    refractionHeightDp: Dp = 12.dp,
-    refractionAmountDp: Dp = 22.dp,
-    chromaticAberration: Float = 0.25f,
-    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+    blurDp: Dp = 2.dp,
+    refractionHeightDp: Dp = 16.dp,
+    refractionAmountDp: Dp = 34.dp,
+    chromaticAberration: Float = 0.48f,
+    depthEffect: Boolean = true,
+    specular: (() -> PrismalSpecular?)? = { PrismalSpecular(width = 0.85.dp, alpha = 0.95f) },
+    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.22f),
 ): Modifier {
     if (!LocalPrismalGlassEnabled.current) return this
     val density = LocalDensity.current
     return this.drawPrismalGlass(
         backdrop = backdrop,
         shape = shape,
+        specular = specular,
         effects = {
             applyPrismalGlassEffects(
                 density = density,
@@ -62,6 +70,7 @@ fun Modifier.prismalGlassSurface(
                 blurRadiusPx = with(density) { blurDp.toPx() },
                 refractionHeightPx = with(density) { refractionHeightDp.toPx() },
                 refractionAmountPx = with(density) { refractionAmountDp.toPx() },
+                depthEffect = depthEffect,
                 chromaticAberration = chromaticAberration,
                 useVibrancy = true,
             )

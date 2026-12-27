@@ -492,11 +492,11 @@ private fun artworkPageSurface(
         return Modifier
             .prismalGlassSurface(
                 shape = { PrismalCapsule() },
-                blurDp = 4.dp,
-                refractionHeightDp = 10.dp,
-                refractionAmountDp = 18.dp,
-                chromaticAberration = 0.2f,
-                tint = container.copy(alpha = 0.38f),
+                blurDp = 1.5.dp,
+                refractionHeightDp = 14.dp,
+                refractionAmountDp = 28.dp,
+                chromaticAberration = 0.42f,
+                tint = container.copy(alpha = 0.20f),
             )
             .clip(shape)
     }
