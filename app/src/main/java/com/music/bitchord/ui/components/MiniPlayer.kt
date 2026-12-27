@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -666,13 +667,13 @@ fun MiniPlayer(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
                 label = "miniArtWidth",
             )
-            val thumbGlow = mainAura.c0
             val artShape = RoundedCornerShape(ART_CORNER)
             Box(
                 modifier = Modifier
                     .size(width = artWidth, height = 40.dp)
                     .playerDockArt(dock, ART_CORNER)
                     .graphicsLayer {
+                        val thumbGlow = mainAura.c0.value
                         if (thumbGlow != Color.Transparent) {
                             this.shape = artShape
                             clip = false
@@ -785,12 +786,12 @@ fun MiniPlayer(
     }
 }
 
-internal data class MiniAuraState(
-    val c0: Color,
-    val c1: Color,
-    val c2: Color,
-    val c3: Color,
-    val phase: Float,
+internal class MiniAuraState(
+    val c0: State<Color>,
+    val c1: State<Color>,
+    val c2: State<Color>,
+    val c3: State<Color>,
+    val phase: State<Float>,
 )
 
 private fun extractEdgeAmbilightColors(image: ImageBitmap): List<Color> {
@@ -863,14 +864,14 @@ private fun rememberMiniAuraState(
         }
     }
     val palette = dynamicPalette?.takeIf { it.isNotEmpty() } ?: staticPalette
-    val c0 by animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura0")
-    val c1 by animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura1")
-    val c2 by animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura2")
-    val c3 by animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura3")
+    val c0 = animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura0")
+    val c1 = animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura1")
+    val c2 = animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura2")
+    val c3 = animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura3")
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val foreground = rememberIsForeground()
     val phase = remember { mutableFloatStateOf(0f) }
-    val hasColor = c0 != Color.Transparent || c1 != Color.Transparent || c2 != Color.Transparent || c3 != Color.Transparent
+    val hasColor = palette.isNotEmpty()
     LaunchedEffect(reduceAnimation, foreground, hasColor) {
         if (reduceAnimation || !foreground || !hasColor) return@LaunchedEffect
         var lastNanos = 0L
@@ -884,16 +885,23 @@ private fun rememberMiniAuraState(
             }
         }
     }
-    return MiniAuraState(c0, c1, c2, c3, phase.floatValue)
+    return remember(c0, c1, c2, c3, phase) { MiniAuraState(c0, c1, c2, c3, phase) }
 }
 
 private fun DrawScope.drawMiniAuraBlooms(aura: MiniAuraState, intensity: Float = 1f) {
+    val col0 = aura.c0.value
+    val col1 = aura.c1.value
+    val col2 = aura.c2.value
+    val col3 = aura.c3.value
+    if (col0 == Color.Transparent && col1 == Color.Transparent && col2 == Color.Transparent && col3 == Color.Transparent) {
+        return
+    }
     val h = size.height
     val thumbCenterX = (ROW_PADDING_HORIZONTAL + 20.dp).toPx()
     val thumbCenterY = h * 0.5f
     val edgeOffset = h * 0.28f
     val sway = h * 0.08f
-    val t = aura.phase
+    val t = aura.phase.value
     val pulse0 = 1f + 0.07f * sin(t * 0.9f)
     val pulse1 = 1f + 0.07f * sin(t * 1.1f + 1.8f)
     val pulse2 = 1f + 0.07f * sin(t * 0.75f + 3.2f)
@@ -902,22 +910,22 @@ private fun DrawScope.drawMiniAuraBlooms(aura: MiniAuraState, intensity: Float =
         Triple(
             Offset(thumbCenterX + sway * sin(t * 0.9f), thumbCenterY - edgeOffset + sway * cos(t * 0.8f)),
             h * 0.90f * pulse0,
-            aura.c0 to 0.58f * intensity,
+            col0 to 0.58f * intensity,
         ),
         Triple(
             Offset(thumbCenterX + edgeOffset + sway * cos(-t * 1.1f + 1.8f), thumbCenterY + sway * sin(-t * 0.95f + 1.4f)),
             h * 0.88f * pulse1,
-            aura.c1 to 0.52f * intensity,
+            col1 to 0.52f * intensity,
         ),
         Triple(
             Offset(thumbCenterX + sway * sin(t * 0.75f + 3.2f), thumbCenterY + edgeOffset + sway * cos(t * 1.05f + 2.6f)),
             h * 0.92f * pulse2,
-            aura.c2 to 0.48f * intensity,
+            col2 to 0.48f * intensity,
         ),
         Triple(
             Offset(thumbCenterX - edgeOffset + sway * cos(t * 1.25f + 4.7f), thumbCenterY + sway * sin(-t * 0.85f + 4.1f)),
             h * 0.84f * pulse3,
-            aura.c3 to 0.46f * intensity,
+            col3 to 0.46f * intensity,
         ),
     )
     for ((center, radius, colorAndAlpha) in blooms) {
@@ -945,9 +953,6 @@ internal fun MiniThumbnailAura(
     precomputed: MiniAuraState? = null,
 ) {
     val aura = precomputed ?: rememberMiniAuraState(song)
-    if (aura.c0 == Color.Transparent && aura.c1 == Color.Transparent && aura.c2 == Color.Transparent && aura.c3 == Color.Transparent) {
-        return
-    }
     Canvas(modifier = modifier) {
         drawMiniAuraBlooms(aura, intensity)
     }
