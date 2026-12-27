@@ -37,6 +37,16 @@ import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.Brush
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -188,6 +198,8 @@ fun HomeScreen(
     accountAvatarUrl: String? = null,
     accountInitial: String? = null,
     onAccountClick: (() -> Unit)? = null,
+    feedBackdropModifier: Modifier = Modifier,
+    unselectedChipGlassModifier: (@Composable () -> Modifier)? = null,
 ) {
     // YouTube's Listen again drawn as Speed dial, a grid at the head of Home
     // (see [SpeedDialShelf]); off leaves the shelf as the feed's other rows are.
@@ -207,23 +219,35 @@ fun HomeScreen(
     // LocalArtworkScrolling for why that is asked rather than provided.
     PausedWhileScrolling(listState) {
 
+    val hasStickyHeader = onChipSelect != null || onAccountClick != null
+    val baseTopPadding = if (title != null) {
+        (contentPadding.calculateTopPadding() - HOME_TOP_LIFT).coerceAtLeast(0.dp)
+    } else {
+        contentPadding.calculateTopPadding()
+    }
+    val isScrolled by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
+    }
+    val headerShadowAlpha by animateFloatAsState(
+        targetValue = if (isScrolled) 1f else 0f,
+        animationSpec = tween(220),
+        label = "homeHeaderShadow",
+    )
+
+    Box(modifier = modifier.fillMaxSize()) {
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
         state = pullState,
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = if (title != null) {
-                PaddingValues(
-                    top = (contentPadding.calculateTopPadding() - HOME_TOP_LIFT).coerceAtLeast(0.dp),
-                    bottom = contentPadding.calculateBottomPadding(),
-                )
-            } else {
-                contentPadding
-            },
+            modifier = Modifier.fillMaxSize().then(feedBackdropModifier),
+            contentPadding = PaddingValues(
+                top = baseTopPadding + if (hasStickyHeader) HOME_STICKY_HEADER_HEIGHT else 0.dp,
+                bottom = contentPadding.calculateBottomPadding(),
+            ),
         ) {
             if (!signedIn && onSignIn != null) {
                 item {
@@ -233,18 +257,6 @@ fun HomeScreen(
                         onSignIn = onSignIn,
                         modifier = Modifier.padding(bottom = 8.dp),
                         motion = LocalArtworkMotion.current && !listState.isScrollInProgress,
-                    )
-                }
-            }
-            if (onChipSelect != null || onAccountClick != null) {
-                item(key = "home-chips") {
-                    HomeChipRow(
-                        chips = chips,
-                        selected = selectedChip,
-                        onSelect = onChipSelect,
-                        avatarUrl = accountAvatarUrl,
-                        avatarInitial = accountInitial,
-                        onAccountClick = onAccountClick,
                     )
                 }
             }
@@ -314,6 +326,38 @@ fun HomeScreen(
             }
         }
     }
+    if (hasStickyHeader) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .then(
+                    if (headerShadowAlpha > 0.005f) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.65f * headerShadowAlpha),
+                                0.68f to Color.Black.copy(alpha = 0.36f * headerShadowAlpha),
+                                1f to Color.Transparent,
+                            ),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(top = baseTopPadding, bottom = 10.dp),
+        ) {
+            HomeChipRow(
+                chips = chips,
+                selected = selectedChip,
+                onSelect = onChipSelect,
+                avatarUrl = accountAvatarUrl,
+                avatarInitial = accountInitial,
+                onAccountClick = onAccountClick,
+                unselectedChipGlassModifier = unselectedChipGlassModifier,
+            )
+        }
+    }
+    }
 
     }
     }
@@ -346,12 +390,13 @@ private fun HomeChipRow(
     avatarUrl: String?,
     avatarInitial: String?,
     onAccountClick: (() -> Unit)?,
+    unselectedChipGlassModifier: (@Composable () -> Modifier)? = null,
 ) {
     val haptics = rememberHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = PAGE_GUTTER, bottom = 14.dp),
+            .padding(start = PAGE_GUTTER),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onAccountClick != null) {
@@ -390,33 +435,93 @@ private fun HomeChipRow(
             Spacer(Modifier.width(CHIP_SPACING))
         }
         if (onSelect != null) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(end = PAGE_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(CHIP_SPACING),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                item(key = "home-chip-all") {
-                    HomeChipItem(
-                        title = "All",
-                        selected = selected == null,
-                        onClick = {
-                            if (selected != null) {
+            val chipListState = rememberLazyListState()
+            val chipScope = rememberCoroutineScope()
+            val canScrollLeft by remember { derivedStateOf { chipListState.canScrollBackward } }
+            val canScrollRight by remember { derivedStateOf { chipListState.canScrollForward } }
+            val leftEdgeAlpha by animateFloatAsState(if (canScrollLeft) 1f else 0f, tween(180), label = "chipLeftEdge")
+            val rightEdgeAlpha by animateFloatAsState(if (canScrollRight) 1f else 0f, tween(180), label = "chipRightEdge")
+            Box(modifier = Modifier.weight(1f)) {
+                LazyRow(
+                    state = chipListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(end = PAGE_GUTTER + 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(CHIP_SPACING),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item(key = "home-chip-all") {
+                        HomeChipItem(
+                            title = "All",
+                            selected = selected == null,
+                            glassModifier = unselectedChipGlassModifier,
+                            onClick = {
+                                if (selected != null) {
+                                    haptics.play(Haptic.Select)
+                                    onSelect(null)
+                                }
+                            },
+                        )
+                    }
+                    items(chips) { chip ->
+                        HomeChipItem(
+                            title = chip.title,
+                            selected = chip == selected,
+                            glassModifier = unselectedChipGlassModifier,
+                            onClick = {
                                 haptics.play(Haptic.Select)
-                                onSelect(null)
-                            }
-                        },
-                    )
+                                onSelect(if (chip == selected) null else chip)
+                            },
+                        )
+                    }
                 }
-                items(chips) { chip ->
-                    HomeChipItem(
-                        title = chip.title,
-                        selected = chip == selected,
-                        onClick = {
-                            haptics.play(Haptic.Select)
-                            onSelect(if (chip == selected) null else chip)
-                        },
-                    )
+                if (leftEdgeAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(34.dp)
+                            .height(HOME_AVATAR_SIZE)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to Color.Black.copy(alpha = 0.72f * leftEdgeAlpha),
+                                    1f to Color.Transparent,
+                                ),
+                            )
+                            .clickable { chipScope.launch { chipListState.animateScrollBy(-220f) } },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f * leftEdgeAlpha),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .align(Alignment.CenterStart),
+                        )
+                    }
+                }
+                if (rightEdgeAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(42.dp)
+                            .height(HOME_AVATAR_SIZE)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to Color.Transparent,
+                                    1f to Color.Black.copy(alpha = 0.78f * rightEdgeAlpha),
+                                ),
+                            )
+                            .clickable { chipScope.launch { chipListState.animateScrollBy(220f) } },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.88f * rightEdgeAlpha),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(18.dp)
+                                .align(Alignment.CenterEnd),
+                        )
+                    }
                 }
             }
         }
@@ -424,7 +529,12 @@ private fun HomeChipRow(
 }
 
 @Composable
-private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun HomeChipItem(
+    title: String,
+    selected: Boolean,
+    glassModifier: (@Composable () -> Modifier)? = null,
+    onClick: () -> Unit,
+) {
     val ink = MaterialTheme.colorScheme.onSurface
     val fill by animateColorAsState(
         if (selected) MaterialTheme.colorScheme.primary else ink.copy(alpha = CHIP_FILL_ALPHA),
@@ -434,10 +544,13 @@ private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) 
         if (selected) MaterialTheme.colorScheme.onPrimary else ink,
         label = "chipLabel",
     )
+    val surfaceModifier = if (!selected && glassModifier != null) {
+        glassModifier().clip(ChipShape)
+    } else {
+        Modifier.clip(ChipShape).background(fill)
+    }
     Box(
-        modifier = Modifier
-            .clip(ChipShape)
-            .background(fill)
+        modifier = surfaceModifier
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -451,6 +564,7 @@ private fun HomeChipItem(title: String, selected: Boolean, onClick: () -> Unit) 
     }
 }
 
+private val HOME_STICKY_HEADER_HEIGHT = 50.dp
 private val HOME_AVATAR_SIZE = 34.dp
 private val ChipShape = CircleShape
 private val CHIP_SPACING = 8.dp

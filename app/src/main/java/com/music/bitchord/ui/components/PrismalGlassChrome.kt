@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.styropyr0.prismal.PrismalBackdrop
 import com.styropyr0.prismal.drawPrismalGlass
 import com.styropyr0.prismal.effects.applyPrismalGlassEffects
 import com.styropyr0.prismal.sources.PrismalGlassLayer
@@ -26,8 +27,29 @@ fun Modifier.prismalGlassSurface(
     chromaticAberration: Float = 0.25f,
     tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
 ): Modifier {
-    val backdrop = LocalPrismalBackdrop.current
-    if (!LocalPrismalGlassEnabled.current || backdrop == null) return this
+    val backdrop = LocalPrismalBackdrop.current ?: return this
+    return this.prismalGlassSurface(
+        backdrop = backdrop,
+        shape = shape,
+        blurDp = blurDp,
+        refractionHeightDp = refractionHeightDp,
+        refractionAmountDp = refractionAmountDp,
+        chromaticAberration = chromaticAberration,
+        tint = tint,
+    )
+}
+
+@Composable
+fun Modifier.prismalGlassSurface(
+    backdrop: PrismalBackdrop,
+    shape: () -> Shape,
+    blurDp: Dp = 5.dp,
+    refractionHeightDp: Dp = 12.dp,
+    refractionAmountDp: Dp = 22.dp,
+    chromaticAberration: Float = 0.25f,
+    tint: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
+): Modifier {
+    if (!LocalPrismalGlassEnabled.current) return this
     val density = LocalDensity.current
     return this.drawPrismalGlass(
         backdrop = backdrop,

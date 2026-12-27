@@ -303,6 +303,9 @@ import com.music.bitchord.ui.components.isGlassSupported
 import com.music.bitchord.ui.components.LocalPrismalBackdrop
 import com.music.bitchord.ui.components.LocalPrismalGlassEnabled
 import com.styropyr0.prismal.PrismalGlass
+import com.styropyr0.prismal.drawPrismalGlass
+import com.styropyr0.prismal.effects.applyPrismalGlassEffects
+import com.styropyr0.prismal.shapes.PrismalCapsule
 import com.styropyr0.prismal.sources.prismalGlassLayer
 import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import com.music.bitchord.data.sources.SourceConfig
@@ -3666,7 +3669,45 @@ private fun BitChordApp(
                                     },
                                 )
                             } else when ((destination as? AppDestination.Tab)?.index ?: selectedTab) {
-                                TAB_HOME -> HomeScreen(
+                                TAB_HOME -> {
+                                    val homePrismalEnabled = LocalPrismalGlassEnabled.current
+                                    val homeWindowBg = MaterialTheme.colorScheme.background
+                                    val homeFeedBackdrop = rememberPrismalGlassLayer(
+                                        onDraw = remember(homeWindowBg) {
+                                            {
+                                                drawRect(homeWindowBg)
+                                                drawContent()
+                                            }
+                                        },
+                                    )
+                                    val homeChipGlass: (@Composable () -> Modifier)? = if (homePrismalEnabled) {
+                                        {
+                                            val density = LocalDensity.current
+                                            val tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)
+                                            Modifier.drawPrismalGlass(
+                                                backdrop = homeFeedBackdrop,
+                                                shape = { PrismalCapsule() },
+                                                effects = {
+                                                    applyPrismalGlassEffects(
+                                                        density = density,
+                                                        adaptiveLuminance = false,
+                                                        luminance = 0.5f,
+                                                        blurRadiusPx = with(density) { 5.dp.toPx() },
+                                                        refractionHeightPx = with(density) { 12.dp.toPx() },
+                                                        refractionAmountPx = with(density) { 24.dp.toPx() },
+                                                        chromaticAberration = 0.35f,
+                                                        useVibrancy = true,
+                                                    )
+                                                },
+                                                onDrawSurface = { drawRect(tint) },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                    HomeScreen(
+                                    feedBackdropModifier = if (homePrismalEnabled) Modifier.prismalGlassLayer(homeFeedBackdrop) else Modifier,
+                                    unselectedChipGlassModifier = homeChipGlass,
                                     state = if (selectedHomeChip != null) visibleHomeChipFeed else visibleHomeState,
                                     listState = homeListState,
                                     currentSong = player.song,
@@ -3746,6 +3787,7 @@ private fun BitChordApp(
                                         }
                                     },
                                 )
+                                }
                                 TAB_EXPLORE -> selectedMoodGenre?.let { category ->
                                     MoodGenrePlaylistsScreen(
                                         title = category.title,

@@ -90,7 +90,14 @@ import androidx.compose.animation.core.animateDpAsState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
+import com.music.bitchord.data.canvas.CanvasRepository
+import com.music.bitchord.data.canvas.CanvasSource
+import com.music.bitchord.ui.player.AndroidCanvasArtworkPlayer
+import com.music.bitchord.ui.player.CanvasContentMode
 import com.styropyr0.prismal.shapes.PrismalRoundedRectangle
+import com.styropyr0.prismal.sources.rememberPrismalCanvasSource
+import com.styropyr0.prismal.sources.rememberPrismalMergedSource
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -401,7 +408,9 @@ fun MiniPlayer(
     }
 
     val slideDistance = if (barWidthPx > 0f) barWidthPx + cardGapPx else 1f
-    val usePrismal = LocalPrismalGlassEnabled.current && LocalPrismalBackdrop.current != null
+    val mainAura = rememberMiniAuraState(song)
+    val pageBackdrop = LocalPrismalBackdrop.current
+    val usePrismal = LocalPrismalGlassEnabled.current && pageBackdrop != null
     val cardSurfaceModifier: Modifier = if (usePrismal) {
         Modifier
             .prismalGlassSurface(
@@ -427,6 +436,45 @@ fun MiniPlayer(
                 },
             )
             .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape)
+    }
+    val mainCardSurfaceModifier: Modifier = if (usePrismal) {
+        val auraBackdrop = rememberPrismalCanvasSource {
+            drawMiniAuraBlooms(mainAura, intensity = 1.15f)
+        }
+        val mergedMiniBackdrop = rememberPrismalMergedSource(pageBackdrop!!, auraBackdrop)
+        Modifier
+            .prismalGlassSurface(
+                backdrop = mergedMiniBackdrop,
+                shape = { PrismalRoundedRectangle(18.dp) },
+                blurDp = 6.dp,
+                refractionHeightDp = 14.dp,
+                refractionAmountDp = 26.dp,
+                chromaticAberration = 0.35f,
+                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.36f),
+            )
+            .clip(shape)
+    } else {
+        cardSurfaceModifier
+    }
+    val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
+    val animatedCanvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
+    val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
+    val meteredConnection by AppSettings.meteredConnection.collectAsStateWithLifecycle()
+    val disableSpotifyCanvas by AppSettings.disableSpotifyCanvas.collectAsStateWithLifecycle()
+    val allowMiniCanvas = animatedCanvasEnabled && !showsPicture && (meteredConnection != true || canvasOverCellular)
+    var miniCanvas by remember(song.videoId) {
+        mutableStateOf(
+            CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY },
+        )
+    }
+    LaunchedEffect(song.videoId, song.albumName, allowMiniCanvas, disableSpotifyCanvas) {
+        if (!allowMiniCanvas) {
+            miniCanvas = null
+            return@LaunchedEffect
+        }
+        val cached = CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
+        miniCanvas = cached ?: CanvasRepository.canvasFor(song)
+            ?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
     }
 
     Box(
@@ -529,10 +577,15 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offset }
-                .then(cardSurfaceModifier)
+                .then(mainCardSurfaceModifier)
                 .clickable(onClick = onExpand),
         ) {
-            MiniThumbnailAura(song = song, modifier = Modifier.matchParentSize())
+            MiniThumbnailAura(
+                song = song,
+                modifier = Modifier.matchParentSize(),
+                intensity = if (usePrismal) 0.48f else 1f,
+                precomputed = mainAura,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -542,7 +595,6 @@ fun MiniPlayer(
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-            val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
             val artWidth by animateDpAsState(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
                 label = "miniArtWidth",
@@ -580,6 +632,14 @@ fun MiniPlayer(
                         onRenderedChanged = {},
                         modifier = Modifier.fillMaxSize(),
                         priority = 0,
+                    )
+                } else if (miniCanvas != null && allowMiniCanvas) {
+                    AndroidCanvasArtworkPlayer(
+                        canvas = miniCanvas!!,
+                        isPlaying = isPlaying && animationsActive,
+                        contentMode = CanvasContentMode.CROP,
+                        frameCapturePx = 0,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -648,22 +708,28 @@ fun MiniPlayer(
     }
 }
 
+private data class MiniAuraState(
+    val c0: Color,
+    val c1: Color,
+    val c2: Color,
+    val c3: Color,
+    val phase: Float,
+)
+
 @Composable
-internal fun MiniThumbnailAura(song: Song, modifier: Modifier = Modifier) {
+private fun rememberMiniAuraState(song: Song): MiniAuraState {
     val model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
     val palette = rememberArtworkAuraColors(model)
     val c0 by animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura0")
     val c1 by animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura1")
     val c2 by animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura2")
     val c3 by animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura3")
-    if (c0 == Color.Transparent && c1 == Color.Transparent && c2 == Color.Transparent && c3 == Color.Transparent) {
-        return
-    }
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val foreground = rememberIsForeground()
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(reduceAnimation, foreground) {
-        if (reduceAnimation || !foreground) return@LaunchedEffect
+    val hasColor = c0 != Color.Transparent || c1 != Color.Transparent || c2 != Color.Transparent || c3 != Color.Transparent
+    LaunchedEffect(reduceAnimation, foreground, hasColor) {
+        if (reduceAnimation || !foreground || !hasColor) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -675,55 +741,71 @@ internal fun MiniThumbnailAura(song: Song, modifier: Modifier = Modifier) {
             }
         }
     }
-    Canvas(modifier = modifier) {
-        val h = size.height
-        val thumbCenterX = (ROW_PADDING_HORIZONTAL + 20.dp).toPx()
-        val thumbCenterY = h * 0.5f
-        val orbitR = h * 0.24f
-        val t = phase.floatValue
+    return MiniAuraState(c0, c1, c2, c3, phase.floatValue)
+}
 
-        val pulse0 = 1f + 0.08f * sin(t * 0.9f)
-        val pulse1 = 1f + 0.08f * sin(t * 1.1f + 1.8f)
-        val pulse2 = 1f + 0.08f * sin(t * 0.75f + 3.2f)
-        val pulse3 = 1f + 0.08f * sin(t * 1.25f + 4.7f)
-
-        val blooms = arrayOf(
-            Triple(
-                Offset(thumbCenterX + orbitR * cos(t * 0.9f), thumbCenterY + orbitR * sin(t * 0.8f)),
-                h * 0.88f * pulse0,
-                c0 to 0.54f,
-            ),
-            Triple(
-                Offset(thumbCenterX + orbitR * cos(-t * 1.1f + 1.8f), thumbCenterY + orbitR * sin(-t * 0.95f + 1.4f)),
-                h * 0.84f * pulse1,
-                c1 to 0.48f,
-            ),
-            Triple(
-                Offset(thumbCenterX + orbitR * 1.15f * sin(t * 0.75f + 3.2f), thumbCenterY + orbitR * cos(t * 1.05f + 2.6f)),
-                h * 0.92f * pulse2,
-                c2 to 0.42f,
-            ),
-            Triple(
-                Offset(thumbCenterX + orbitR * 0.95f * cos(t * 1.25f + 4.7f), thumbCenterY + orbitR * 0.9f * sin(-t * 0.85f + 4.1f)),
-                h * 0.80f * pulse3,
-                c3 to 0.38f,
-            ),
-        )
-        for ((center, radius, colorAndAlpha) in blooms) {
-            val (color, peakAlpha) = colorAndAlpha
-            if (color == Color.Transparent) continue
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0f to color.copy(alpha = peakAlpha),
-                    0.52f to color.copy(alpha = peakAlpha * 0.38f),
-                    1f to Color.Transparent,
-                    center = center,
-                    radius = radius,
-                ),
-                radius = radius,
+private fun DrawScope.drawMiniAuraBlooms(aura: MiniAuraState, intensity: Float = 1f) {
+    val h = size.height
+    val thumbCenterX = (ROW_PADDING_HORIZONTAL + 20.dp).toPx()
+    val thumbCenterY = h * 0.5f
+    val orbitR = h * 0.24f
+    val t = aura.phase
+    val pulse0 = 1f + 0.08f * sin(t * 0.9f)
+    val pulse1 = 1f + 0.08f * sin(t * 1.1f + 1.8f)
+    val pulse2 = 1f + 0.08f * sin(t * 0.75f + 3.2f)
+    val pulse3 = 1f + 0.08f * sin(t * 1.25f + 4.7f)
+    val blooms = arrayOf(
+        Triple(
+            Offset(thumbCenterX + orbitR * cos(t * 0.9f), thumbCenterY + orbitR * sin(t * 0.8f)),
+            h * 0.88f * pulse0,
+            aura.c0 to 0.54f * intensity,
+        ),
+        Triple(
+            Offset(thumbCenterX + orbitR * cos(-t * 1.1f + 1.8f), thumbCenterY + orbitR * sin(-t * 0.95f + 1.4f)),
+            h * 0.84f * pulse1,
+            aura.c1 to 0.48f * intensity,
+        ),
+        Triple(
+            Offset(thumbCenterX + orbitR * 1.15f * sin(t * 0.75f + 3.2f), thumbCenterY + orbitR * cos(t * 1.05f + 2.6f)),
+            h * 0.92f * pulse2,
+            aura.c2 to 0.42f * intensity,
+        ),
+        Triple(
+            Offset(thumbCenterX + orbitR * 0.95f * cos(t * 1.25f + 4.7f), thumbCenterY + orbitR * 0.9f * sin(-t * 0.85f + 4.1f)),
+            h * 0.80f * pulse3,
+            aura.c3 to 0.38f * intensity,
+        ),
+    )
+    for ((center, radius, colorAndAlpha) in blooms) {
+        val (color, peakAlpha) = colorAndAlpha
+        if (color == Color.Transparent || peakAlpha <= 0f) continue
+        drawCircle(
+            brush = Brush.radialGradient(
+                0f to color.copy(alpha = peakAlpha.coerceAtMost(1f)),
+                0.52f to color.copy(alpha = (peakAlpha * 0.38f).coerceAtMost(1f)),
+                1f to Color.Transparent,
                 center = center,
-            )
-        }
+                radius = radius,
+            ),
+            radius = radius,
+            center = center,
+        )
+    }
+}
+
+@Composable
+internal fun MiniThumbnailAura(
+    song: Song,
+    modifier: Modifier = Modifier,
+    intensity: Float = 1f,
+    precomputed: MiniAuraState? = null,
+) {
+    val aura = precomputed ?: rememberMiniAuraState(song)
+    if (aura.c0 == Color.Transparent && aura.c1 == Color.Transparent && aura.c2 == Color.Transparent && aura.c3 == Color.Transparent) {
+        return
+    }
+    Canvas(modifier = modifier) {
+        drawMiniAuraBlooms(aura, intensity)
     }
 }
 
