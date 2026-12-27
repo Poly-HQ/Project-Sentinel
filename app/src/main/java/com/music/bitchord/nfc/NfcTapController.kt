@@ -46,8 +46,11 @@ enum class NfcRoleOverride { AUTO, SEND, RECEIVE }
 data class NfcWarpState(
     val phase: NfcWarpPhase = NfcWarpPhase.IDLE,
     val burstId: Long = 0L,
-    val accentColor: Int = 0xFFA855F7.toInt(),
-    val secondaryColor: Int = 0xFF38BDF8.toInt(),
+    val isSender: Boolean = false,
+    val artworkUrl: String = "",
+    val trackTitle: String = "",
+    val accentColor: Int = 0xFFFFFFFF.toInt(),
+    val secondaryColor: Int = 0xFFFFFFFF.toInt(),
     val bannerTitle: String? = null,
     val bannerSubtitle: String? = null,
     val showLeaveSync: Boolean = false,
@@ -293,13 +296,15 @@ object NfcTapController {
         val songTitle = currentSong?.title?.takeIf { it.isNotBlank() }
             ?: currentDetail?.title?.takeIf { it.isNotBlank() }
             ?: "Now Playing"
+        val art = currentSong?.thumbnailUrl ?: currentDetail?.thumbnailUrl.orEmpty()
         if (NfcTapSync.session.value.active && NfcTapSync.session.value.isHost) {
             NfcTapSync.ensureHostSyncUrl(receiverName)
         }
         triggerBurst(
             context = context,
-            accent = accentColor,
-            secondary = secondaryColor,
+            isSender = true,
+            artworkUrl = art,
+            trackTitle = songTitle,
             title = "Shared with $receiverName",
             subtitle = songTitle,
             showLeave = NfcTapSync.session.value.active,
@@ -312,13 +317,16 @@ object NfcTapController {
         }
     }
 
-    fun triggerPreviewWarp(context: Context) {
+    fun triggerPreviewWarp(context: Context, asSender: Boolean = isSendingMode()) {
+        val art = currentSong?.thumbnailUrl ?: currentDetail?.thumbnailUrl.orEmpty()
+        val title = currentSong?.title?.takeIf { it.isNotBlank() } ?: "Now Playing"
         triggerBurst(
             context = context,
-            accent = accentColor,
-            secondary = secondaryColor,
-            title = "NFC Tap Ready",
-            subtitle = currentSong?.title?.takeIf { it.isNotBlank() } ?: "Touch two phones top-to-top",
+            isSender = asSender,
+            artworkUrl = art,
+            trackTitle = title,
+            title = if (asSender) "Sending to Nearby Phone" else "Synced with Nearby Phone",
+            subtitle = title,
             showLeave = NfcTapSync.session.value.active,
         )
     }
@@ -377,14 +385,13 @@ object NfcTapController {
                     Log.w(TAG, "ACK_BURST non-OK")
                 }
                 lastBurstAtMs = System.currentTimeMillis()
-                val c0 = parseHexColor(payload.accentHex, DEFAULT_ACCENT)
-                val c1 = parseHexColor(payload.secondaryHex, DEFAULT_SECONDARY)
                 val peer = payload.senderName.ifBlank { "Nearby phone" }
                 val sub = payload.title.ifBlank { payload.browseTitle.ifBlank { "Synced playback" } }
                 triggerBurst(
                     context = context,
-                    accent = c0,
-                    secondary = c1,
+                    isSender = false,
+                    artworkUrl = payload.artworkUrl,
+                    trackTitle = sub,
                     title = "Synced with $peer",
                     subtitle = sub,
                     showLeave = payload.lanSyncUrl.isNotBlank(),
@@ -403,30 +410,32 @@ object NfcTapController {
 
     private fun triggerBurst(
         context: Context,
-        accent: Int,
-        secondary: Int,
+        isSender: Boolean,
+        artworkUrl: String,
+        trackTitle: String,
         title: String,
         subtitle: String,
         showLeave: Boolean,
     ) {
-        playBurstHaptic(context)
+        playThreeStageHaptic(context, isSender)
         val id = burstCounter.incrementAndGet()
         _warp.value = NfcWarpState(
             phase = NfcWarpPhase.BURST,
             burstId = id,
-            accentColor = accent,
-            secondaryColor = secondary,
+            isSender = isSender,
+            artworkUrl = artworkUrl,
+            trackTitle = trackTitle,
             bannerTitle = title,
             bannerSubtitle = subtitle,
             showLeaveSync = showLeave,
         )
         clearJob?.cancel()
         clearJob = scope.launch {
-            delay(1_150L)
+            delay(2_200L)
             _warp.update { state ->
                 if (state.burstId == id) state.copy(phase = NfcWarpPhase.IDLE) else state
             }
-            delay(3_600L)
+            delay(3_200L)
             _warp.update { state ->
                 if (state.burstId == id && !NfcTapSync.session.value.active) {
                     state.copy(bannerTitle = null, bannerSubtitle = null, showLeaveSync = false)
@@ -485,20 +494,23 @@ object NfcTapController {
         }
     }
 
-    private fun playBurstHaptic(context: Context) {
+    private fun playThreeStageHaptic(context: Context, isSender: Boolean) {
         val vib = vibratorOf(context) ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val effect = VibrationEffect.startComposition()
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.78f, 0)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 35)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.55f, 95)
-                    .compose()
-                vib.vibrate(effect)
+                val builder = VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.45f, 0)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.72f, 110)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 150)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 180)
+                if (!isSender) {
+                    builder.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.92f, 520)
+                }
+                vib.vibrate(builder.compose())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val effect = VibrationEffect.startComposition()
                     .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 0)
-                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 40)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 120)
                     .compose()
                 vib.vibrate(effect)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

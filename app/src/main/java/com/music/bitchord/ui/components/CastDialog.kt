@@ -78,6 +78,7 @@ fun CastDialog(
     val cast by CastController.state.collectAsStateWithLifecycle()
     val tvState by TvKaraokeServer.state.collectAsStateWithLifecycle()
     val nfcUi by NfcTapController.ui.collectAsStateWithLifecycle()
+    val nfcIncoming by NfcTapController.incoming.collectAsStateWithLifecycle()
     val tapSync by NfcTapSync.session.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     var picked by remember { mutableStateOf(false) }
@@ -88,6 +89,9 @@ fun CastDialog(
     }
     LaunchedEffect(Unit) {
         TvKaraokeServer.scanTvs(context)
+    }
+    LaunchedEffect(nfcIncoming) {
+        if (nfcIncoming != null) onDismiss()
     }
     LaunchedEffect(cast.connectedName, picked) {
         if (picked && cast.connectedName != null) onDismiss()
@@ -119,7 +123,7 @@ fun CastDialog(
                 },
                 onPreviewWarp = {
                     haptics.play(Haptic.Select)
-                    NfcTapController.triggerPreviewWarp(context)
+                    NfcTapController.triggerPreviewWarp(context, asSender = nfcUi.effectiveSending)
                     onDismiss()
                 },
                 onLeaveSync = {
@@ -224,7 +228,7 @@ private fun NfcTapShareSection(
                     contentDescription = null,
                     tint = when {
                         syncActive -> Color(0xFF4ADE80)
-                        supported && enabled -> Color(0xFFC084FC)
+                        supported && enabled -> Color.White
                         else -> Color.White.copy(alpha = 0.5f)
                     },
                     modifier = Modifier.size(21.dp),
@@ -262,7 +266,7 @@ private fun NfcTapShareSection(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (syncActive) Color(0xFFFF6B63).copy(alpha = 0.18f) else Color(0xFFA855F7).copy(alpha = 0.22f))
+                    .background(if (syncActive) Color(0xFFFF6B63).copy(alpha = 0.18f) else Color.White.copy(alpha = 0.16f))
                     .clickable(onClick = if (syncActive) onLeaveSync else onPreviewWarp)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
@@ -272,7 +276,7 @@ private fun NfcTapShareSection(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.W600,
                     ),
-                    color = if (syncActive) Color(0xFFFF837C) else Color(0xFFE9D5FF),
+                    color = if (syncActive) Color(0xFFFF837C) else Color.White,
                 )
             }
         }

@@ -2254,9 +2254,12 @@ private fun BitChordApp(
                         val peer = payload.senderName.ifBlank { "Nearby" }
                         lastSyncedVideoId = payload.videoId
                         playRadio(quickSong, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId))
-                        showNowPlaying = true
                         if (payload.lanSyncUrl.isNotBlank()) {
                             NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
+                        }
+                        scope.launch {
+                            kotlinx.coroutines.delay(1_750L)
+                            showNowPlaying = true
                         }
                         var waited = 0
                         while (waited < 80) {
