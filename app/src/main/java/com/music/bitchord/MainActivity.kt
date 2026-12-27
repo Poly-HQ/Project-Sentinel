@@ -2243,7 +2243,9 @@ private fun BitChordApp(
     }
 
     LaunchedEffect(nfcIncoming, controller) {
-        val payload = nfcIncoming ?: return@LaunchedEffect
+        val event = nfcIncoming ?: return@LaunchedEffect
+        val payload = event.payload
+        val isExchange = event.isExchange
         val session = controller ?: return@LaunchedEffect
         NfcTapController.consumeIncoming()
         scope.launch {
@@ -2273,7 +2275,9 @@ private fun BitChordApp(
                             }
                         }
                     }
-                    val waitDetail = (tapElapsed + 1_780L - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 1_900L)
+                    val detailDelayMs = if (isExchange) 2_550L else 1_780L
+                    val waitDetail = (tapElapsed + detailDelayMs - android.os.SystemClock.elapsedRealtime())
+                        .coerceIn(0L, detailDelayMs + 150L)
                     if (waitDetail > 0L) kotlinx.coroutines.delay(waitDetail)
                     if (!useRemote && sharedFallback != null && sharedFallback.songs.isNotEmpty()) {
                         val saved = com.music.bitchord.data.spotify.LocalPlaylistStore.saveOrUpdateSharedPlaylist(
@@ -2313,9 +2317,6 @@ private fun BitChordApp(
                         val startedInPlayer = showNowPlaying
                         guestSyncArmed = false
                         lastSyncedVideoId = payload.videoId
-                        if (payload.lanSyncUrl.isNotBlank()) {
-                            NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
-                        }
                         val currentTimeline = player.queue.takeIf { it.size == session.mediaItemCount }
                             ?: (0 until session.mediaItemCount).map { session.getMediaItemAt(it).toSong() }
                         val oneOffQueue = QueueCoordinator.buildOneOffQueue(
@@ -2324,33 +2325,63 @@ private fun BitChordApp(
                             tappedSong = quickSong,
                             source = QueueSource(peer, PlaybackSourceType.SHARED_LINK, quickSong.videoId),
                         )
-                        session.prepareSongsPaused(oneOffQueue, 0, payload.posMs.coerceAtLeast(0L))
-                        if (!startedInPlayer) {
-                            scope.launch {
-                                val openDelay = (tapElapsed + 3_500L - android.os.SystemClock.elapsedRealtime()).coerceIn(600L, 3_600L)
-                                kotlinx.coroutines.delay(openDelay)
-                                showNowPlaying = true
+                        if (isExchange) {
+                            val syncState = NfcTapSync.session.value
+                            if (syncState.active && !syncState.isHost) {
+                                NfcTapSync.disconnect()
                             }
-                        }
-                        val targetImpactElapsed = tapElapsed + NfcTapController.RECEIVER_IMPACT_MS
-                        val earliestMeetElapsed = tapElapsed + NfcTapController.RECEIVER_MEET_REQUEST_MS
-                        val locked = if (payload.lanSyncUrl.isNotBlank()) {
-                            NfcTapSync.lockAndPlayMeet(
-                                videoId = payload.videoId,
-                                earliestMeetRequestElapsedMs = earliestMeetElapsed,
-                                targetPlayElapsedMs = targetImpactElapsed,
-                                alwaysPlayOnTransfer = true,
-                            )
-                        } else false
-                        if (!locked) {
-                            val remain = (targetImpactElapsed - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 2_200L)
+                            val targetPos = (payload.posMs + if (payload.playing) NfcTapController.EXCHANGE_IMPACT_MS else 0L)
+                                .coerceAtLeast(0L)
+                            session.prepareSongsPaused(oneOffQueue, 0, targetPos)
+                            if (!startedInPlayer) {
+                                scope.launch {
+                                    val openDelay = (tapElapsed + 4_200L - android.os.SystemClock.elapsedRealtime())
+                                        .coerceIn(600L, 4_300L)
+                                    kotlinx.coroutines.delay(openDelay)
+                                    showNowPlaying = true
+                                }
+                            }
+                            val targetImpactElapsed = tapElapsed + NfcTapController.EXCHANGE_IMPACT_MS
+                            val remain = (targetImpactElapsed - android.os.SystemClock.elapsedRealtime())
+                                .coerceIn(0L, NfcTapController.EXCHANGE_IMPACT_MS + 100L)
                             if (remain > 0L) kotlinx.coroutines.delay(remain)
                             runCatching {
-                                session.seekTo(payload.posMs.coerceAtLeast(0L))
+                                session.seekTo(targetPos)
                                 session.play()
                             }
+                        } else {
+                            if (payload.lanSyncUrl.isNotBlank()) {
+                                NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
+                            }
+                            session.prepareSongsPaused(oneOffQueue, 0, payload.posMs.coerceAtLeast(0L))
+                            if (!startedInPlayer) {
+                                scope.launch {
+                                    val openDelay = (tapElapsed + 3_500L - android.os.SystemClock.elapsedRealtime())
+                                        .coerceIn(600L, 3_600L)
+                                    kotlinx.coroutines.delay(openDelay)
+                                    showNowPlaying = true
+                                }
+                            }
+                            val targetImpactElapsed = tapElapsed + NfcTapController.RECEIVER_IMPACT_MS
+                            val earliestMeetElapsed = tapElapsed + NfcTapController.RECEIVER_MEET_REQUEST_MS
+                            val locked = if (payload.lanSyncUrl.isNotBlank()) {
+                                NfcTapSync.lockAndPlayMeet(
+                                    videoId = payload.videoId,
+                                    earliestMeetRequestElapsedMs = earliestMeetElapsed,
+                                    targetPlayElapsedMs = targetImpactElapsed,
+                                    alwaysPlayOnTransfer = true,
+                                )
+                            } else false
+                            if (!locked) {
+                                val remain = (targetImpactElapsed - android.os.SystemClock.elapsedRealtime()).coerceIn(0L, 2_200L)
+                                if (remain > 0L) kotlinx.coroutines.delay(remain)
+                                runCatching {
+                                    session.seekTo(payload.posMs.coerceAtLeast(0L))
+                                    session.play()
+                                }
+                            }
+                            guestSyncArmed = true
                         }
-                        guestSyncArmed = true
                     }
                 }
             }

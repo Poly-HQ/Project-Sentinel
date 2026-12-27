@@ -98,7 +98,11 @@ fun NfcGlowWarpContainer(
             ageMs in 0L..550L
         ) {
             lastPlayedBurstId = warp.burstId
-            val durationMs = if (warp.isSender) 2_100 else 2_450
+            val durationMs = when {
+                warp.isExchange -> 3_150
+                warp.isSender -> 2_100
+                else -> 2_450
+            }
             timeline.snapTo(0f)
             timeline.animateTo(1f, animationSpec = tween(durationMillis = durationMs, easing = LinearEasing))
             timeline.snapTo(0f)
@@ -110,7 +114,8 @@ fun NfcGlowWarpContainer(
     val activeTimeline = renderEffects && raw > 0.001f && raw < 0.999f
     val activeContact = renderEffects && contactGlow > 0.01f
 
-    val landed = activeTimeline && !warp.isSender && !warp.isDetailShare && raw >= 0.865f
+    val impactThreshold = if (warp.isExchange) 0.905f else 0.865f
+    val landed = activeTimeline && !warp.isSender && !warp.isDetailShare && raw >= impactThreshold
     LaunchedEffect(landed, warp.burstId) {
         if (landed && impactTriggeredForId != warp.burstId) {
             impactTriggeredForId = warp.burstId
@@ -118,15 +123,28 @@ fun NfcGlowWarpContainer(
         }
     }
 
+    val shuffleProgress = if (activeTimeline && warp.isExchange) {
+        ((raw - 0.32f) / 0.27f).coerceIn(0f, 1f)
+    } else 0f
+    val shuffleEnv = if (shuffleProgress > 0.001f && shuffleProgress < 0.999f) {
+        sin(shuffleProgress * PI).toFloat().coerceAtLeast(0f).pow(0.72f)
+    } else 0f
+
     val gather = if (activeTimeline) {
-        if (warp.isSender) {
-            when {
+        when {
+            warp.isExchange -> when {
+                raw < 0.10f -> easeOutCubic(raw / 0.10f)
+                raw < 0.32f -> 1f
+                raw < 0.59f -> 0.86f + 0.14f * sin(shuffleProgress * PI * 4.0).toFloat()
+                raw < 0.65f -> 1f
+                else -> (1f - ((raw - 0.65f) / 0.30f)).coerceIn(0f, 1f)
+            }
+            warp.isSender -> when {
                 raw < 0.14f -> easeOutCubic(raw / 0.14f)
                 raw < 0.56f -> 1f
                 else -> (1f - ((raw - 0.56f) / 0.40f)).coerceIn(0f, 1f)
             }
-        } else {
-            when {
+            else -> when {
                 raw < 0.16f -> easeOutCubic(raw / 0.16f) * 0.88f
                 raw < 0.52f -> {
                     val waitT = (raw - 0.16f) / 0.36f
@@ -141,24 +159,39 @@ fun NfcGlowWarpContainer(
     }
 
     val rippleTime = if (activeTimeline) {
-        val start = if (warp.isSender) 0.48f else 0.50f
-        val span = if (warp.isSender) 0.48f else 0.44f
+        val start = when {
+            warp.isExchange -> 0.55f
+            warp.isSender -> 0.48f
+            else -> 0.50f
+        }
+        val span = when {
+            warp.isExchange -> 0.43f
+            warp.isSender -> 0.48f
+            else -> 0.44f
+        }
         if (raw >= start) {
             val r = ((raw - start) / span).coerceIn(0f, 1f)
             easeOutCubic(r) * 1.45f
         } else 0f
     } else 0f
 
-    val senderLiftRaw = if (activeTimeline && warp.isSender) ((raw - 0.05f) / 0.23f).coerceIn(0f, 1f) else 0f
-    val senderEatRaw = if (activeTimeline && warp.isSender) ((raw - 0.28f) / 0.26f).coerceIn(0f, 1f) else 0f
+    val senderLiftRaw = if (activeTimeline && warp.isSender && !warp.isExchange) ((raw - 0.05f) / 0.23f).coerceIn(0f, 1f) else 0f
+    val senderEatRaw = if (activeTimeline && warp.isSender && !warp.isExchange) ((raw - 0.28f) / 0.26f).coerceIn(0f, 1f) else 0f
 
-    val receiverSpitRaw = if (activeTimeline && !warp.isSender) ((raw - 0.54f) / 0.21f).coerceIn(0f, 1f) else 0f
-    val receiverDropRaw = if (activeTimeline && !warp.isSender) ((raw - 0.75f) / 0.125f).coerceIn(0f, 1f) else 0f
+    val exSendLiftRaw = if (activeTimeline && warp.isExchange) ((raw - 0.02f) / 0.14f).coerceIn(0f, 1f) else 0f
+    val exSendEatRaw = if (activeTimeline && warp.isExchange) ((raw - 0.16f) / 0.17f).coerceIn(0f, 1f) else 0f
+    val exRecvSpitRaw = if (activeTimeline && warp.isExchange) ((raw - 0.58f) / 0.19f).coerceIn(0f, 1f) else 0f
+    val exRecvDropRaw = if (activeTimeline && warp.isExchange) ((raw - 0.77f) / 0.14f).coerceIn(0f, 1f) else 0f
 
+    val receiverSpitRaw = if (activeTimeline && !warp.isSender && !warp.isExchange) ((raw - 0.54f) / 0.21f).coerceIn(0f, 1f) else 0f
+    val receiverDropRaw = if (activeTimeline && !warp.isSender && !warp.isExchange) ((raw - 0.75f) / 0.125f).coerceIn(0f, 1f) else 0f
+
+    val activeDropRaw = if (warp.isExchange) exRecvDropRaw else receiverDropRaw
+    val dropEndRaw = if (warp.isExchange) 0.91f else 0.875f
     val stage3Approach = if (activeTimeline && !warp.isSender && !warp.isDetailShare && isRoot) {
         when {
-            receiverDropRaw in 0.01f..0.99f -> easeOutCubic(receiverDropRaw)
-            raw in 0.875f..0.98f -> (1f - ((raw - 0.875f) / 0.105f)).coerceIn(0f, 1f)
+            activeDropRaw in 0.01f..0.99f -> easeOutCubic(activeDropRaw)
+            raw in dropEndRaw..0.985f -> (1f - ((raw - dropEndRaw) / (0.985f - dropEndRaw))).coerceIn(0f, 1f)
             else -> 0f
         }
     } else 0f
@@ -169,7 +202,8 @@ fun NfcGlowWarpContainer(
     }
 
     val miniImpactRaw = if (activeTimeline && !warp.isSender && !warp.isDetailShare && isRoot) {
-        ((raw - 0.855f) / 0.145f).coerceIn(0f, 1f)
+        val start = if (warp.isExchange) 0.895f else 0.855f
+        ((raw - start) / (1f - start)).coerceIn(0f, 1f)
     } else 0f
     val miniImpactGlow = if (miniImpactRaw > 0f) {
         val rise = (miniImpactRaw / 0.22f).coerceIn(0f, 1f)
@@ -178,7 +212,8 @@ fun NfcGlowWarpContainer(
     } else 0f
 
     val playerBottomPortalRaw = if (activeTimeline && !warp.isSender && !warp.isDetailShare && !isRoot) {
-        ((raw - 0.82f) / 0.18f).coerceIn(0f, 1f)
+        val start = if (warp.isExchange) 0.855f else 0.82f
+        ((raw - start) / (1f - start)).coerceIn(0f, 1f)
     } else 0f
     val playerBottomPortal = if (playerBottomPortalRaw > 0f) {
         val rise = (playerBottomPortalRaw / 0.24f).coerceIn(0f, 1f)
@@ -244,7 +279,7 @@ fun NfcGlowWarpContainer(
             val anchorStart = when {
                 !isRoot && landscape -> Offset(wPx * 0.26f, hPx * 0.50f)
                 !isRoot -> Offset(wPx * 0.50f, hPx * 0.36f)
-                warp.isDetailShare -> Offset(wPx * 0.50f, hPx * 0.36f)
+                warp.outgoingIsDetailShare || (!warp.isExchange && warp.isDetailShare) -> Offset(wPx * 0.50f, hPx * 0.36f)
                 else -> targetMiniRect.center
             }
 
@@ -255,8 +290,16 @@ fun NfcGlowWarpContainer(
             }
             val portraitCardW = portraitCardH * 0.56f
 
-            val accentCol = Color(warp.accentColor)
-            val secondaryCol = Color(warp.secondaryColor)
+            val myAccentCol = Color(warp.accentColor)
+            val mySecondaryCol = Color(warp.secondaryColor)
+            val peerAccentCol = Color(warp.peerAccentColor)
+            val peerSecondaryCol = Color(warp.peerSecondaryColor)
+            val incomingAccentCol = if (warp.isExchange) peerAccentCol else myAccentCol
+
+            val inExchangeReceive = warp.isExchange && (exRecvSpitRaw > 0.005f || exRecvDropRaw > 0.005f)
+            val activeCardArtUrl = if (inExchangeReceive) warp.peerArtworkUrl else warp.artworkUrl
+            val activeAccentCol = if (inExchangeReceive) peerAccentCol else myAccentCol
+            val activeSecondaryCol = if (inExchangeReceive) peerSecondaryCol else mySecondaryCol
 
             var activeCardCenter: Offset? = null
             var activeCardScaleX = 1f
@@ -265,10 +308,24 @@ fun NfcGlowWarpContainer(
             var activeCardEdgeBlurDp = 0f
             var activeCardCoreBlurDp = 0f
 
-            if (activeTimeline && warp.isSender && (senderLiftRaw > 0.005f || senderEatRaw > 0.005f) && senderEatRaw < 0.985f) {
+            val sendLift = if (warp.isExchange) exSendLiftRaw else senderLiftRaw
+            val sendEat = if (warp.isExchange) exSendEatRaw else senderEatRaw
+            val recvSpit = if (warp.isExchange) exRecvSpitRaw else receiverSpitRaw
+            val recvDrop = if (warp.isExchange) exRecvDropRaw else receiverDropRaw
+
+            val showSendPhase = activeTimeline &&
+                (warp.isSender || warp.isExchange) &&
+                (sendLift > 0.005f || sendEat > 0.005f) &&
+                sendEat < 0.985f
+            val showRecvPhase = activeTimeline &&
+                (!warp.isSender || warp.isExchange) &&
+                (recvSpit > 0.005f || recvDrop > 0.005f) &&
+                recvDrop < 0.985f
+
+            if (showSendPhase) {
                 val midY = hPx * 0.52f
-                if (senderEatRaw <= 0.001f) {
-                    val t = easeOutCubic(senderLiftRaw)
+                if (sendEat <= 0.001f) {
+                    val t = easeOutCubic(sendLift)
                     activeCardCenter = Offset(
                         anchorStart.x + (wPx * 0.5f - anchorStart.x) * t,
                         anchorStart.y + (midY - anchorStart.y) * t,
@@ -280,7 +337,7 @@ fun NfcGlowWarpContainer(
                     activeCardEdgeBlurDp = 5f + 11f * t
                     activeCardCoreBlurDp = 0f
                 } else {
-                    val t = easeInCubic(senderEatRaw)
+                    val t = easeInCubic(sendEat)
                     val p0 = Offset(wPx * 0.5f, midY)
                     val p1 = Offset(wPx * 0.5f, hPx * 0.24f)
                     val p2 = Offset(wPx * 0.5f, -hPx * 0.04f)
@@ -292,10 +349,10 @@ fun NfcGlowWarpContainer(
                     activeCardCoreBlurDp = if (t > 0.78f) ((t - 0.78f) / 0.22f) * 14f else 0f
                     activeCardAlpha = (1f - t.pow(2.4f)).coerceIn(0f, 1f)
                 }
-            } else if (activeTimeline && !warp.isSender && (receiverSpitRaw > 0.005f || receiverDropRaw > 0.005f) && receiverDropRaw < 0.985f) {
+            } else if (showRecvPhase) {
                 val midY = hPx * 0.52f
-                if (receiverDropRaw <= 0.001f) {
-                    val t = easeInOutCubic(receiverSpitRaw)
+                if (recvDrop <= 0.001f) {
+                    val t = easeInOutCubic(recvSpit)
                     val p0 = Offset(wPx * 0.5f, -hPx * 0.04f)
                     val p1 = Offset(wPx * 0.5f, hPx * 0.22f)
                     val p2 = Offset(wPx * 0.5f, midY)
@@ -305,9 +362,9 @@ fun NfcGlowWarpContainer(
                     activeCardScaleY = (0.44f + 0.56f * t) * (1f + 0.34f * stretch)
                     activeCardEdgeBlurDp = 18f - 4f * t
                     activeCardCoreBlurDp = if (t < 0.18f) ((0.18f - t) / 0.18f) * 11f else 0f
-                    activeCardAlpha = (receiverSpitRaw / 0.08f).coerceIn(0f, 1f)
+                    activeCardAlpha = (recvSpit / 0.08f).coerceIn(0f, 1f)
                 } else if (!isRoot && !warp.isDetailShare) {
-                    val t = easeInCubic(receiverDropRaw)
+                    val t = easeInCubic(recvDrop)
                     val p0 = Offset(wPx * 0.5f, midY)
                     val p1 = Offset(wPx * 0.5f, hPx * 0.78f)
                     val p2 = Offset(wPx * 0.5f, hPx * 1.02f)
@@ -319,7 +376,7 @@ fun NfcGlowWarpContainer(
                     activeCardCoreBlurDp = if (t > 0.75f) ((t - 0.75f) / 0.25f) * 14f else 0f
                     activeCardAlpha = (1f - t.pow(2.5f)).coerceIn(0f, 1f)
                 } else if (warp.isDetailShare) {
-                    val t = easeOutCubic(receiverDropRaw)
+                    val t = easeOutCubic(recvDrop)
                     activeCardCenter = Offset(wPx * 0.5f, midY - hPx * 0.06f * t)
                     val s = 1f + 0.18f * t
                     activeCardScaleX = s
@@ -328,7 +385,7 @@ fun NfcGlowWarpContainer(
                     activeCardCoreBlurDp = 8f * t
                     activeCardAlpha = (1f - t).coerceIn(0f, 1f)
                 } else {
-                    val t = easeInOutCubic(receiverDropRaw)
+                    val t = easeInOutCubic(recvDrop)
                     activeCardCenter = Offset(
                         wPx * 0.5f + (targetMiniRect.center.x - wPx * 0.5f) * t,
                         midY + (targetMiniRect.center.y - midY) * t,
@@ -409,6 +466,71 @@ fun NfcGlowWarpContainer(
                     )
                 }
 
+                if (shuffleEnv > 0.01f) {
+                    val portalCenter = Offset(cx, size.height * 0.025f)
+                    val angle = shuffleProgress * PI.toFloat() * 5.2f
+                    val orbitRx = minSide * (0.20f * (1f - shuffleProgress * 0.42f))
+                    val orbitRy = minSide * 0.055f
+                    val orbA = Offset(
+                        portalCenter.x + cos(angle) * orbitRx,
+                        portalCenter.y + sin(angle) * orbitRy + minSide * 0.04f,
+                    )
+                    val orbB = Offset(
+                        portalCenter.x - cos(angle) * orbitRx,
+                        portalCenter.y - sin(angle) * orbitRy + minSide * 0.04f,
+                    )
+                    val orbR = minSide * (0.24f + 0.06f * sin(shuffleProgress * PI.toFloat() * 6f))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to myAccentCol.copy(alpha = 0.62f * shuffleEnv),
+                            0.46f to myAccentCol.copy(alpha = 0.22f * shuffleEnv),
+                            1f to Color.Transparent,
+                            center = orbA,
+                            radius = orbR,
+                        ),
+                        radius = orbR,
+                        center = orbA,
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to peerAccentCol.copy(alpha = 0.68f * shuffleEnv),
+                            0.46f to peerAccentCol.copy(alpha = 0.24f * shuffleEnv),
+                            1f to Color.Transparent,
+                            center = orbB,
+                            radius = orbR,
+                        ),
+                        radius = orbR,
+                        center = orbB,
+                    )
+                    val pulseCycle = (shuffleProgress * 2.2f) % 1f
+                    val pulseR = minSide * (0.12f + 0.44f * easeOutCubic(pulseCycle))
+                    val pulseAlpha = (1f - pulseCycle) * 0.44f * shuffleEnv
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.Transparent,
+                            0.72f to Color.White.copy(alpha = pulseAlpha * 0.35f),
+                            0.88f to Color.White.copy(alpha = pulseAlpha),
+                            1f to Color.Transparent,
+                            center = Offset(cx, 0f),
+                            radius = pulseR,
+                        ),
+                        radius = pulseR,
+                        center = Offset(cx, 0f),
+                    )
+                    val coreR = minSide * (0.18f + 0.07f * sin(shuffleProgress * PI.toFloat() * 8f))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = 0.96f * shuffleEnv),
+                            0.50f to Color.White.copy(alpha = 0.36f * shuffleEnv),
+                            1f to Color.Transparent,
+                            center = Offset(cx, 0f),
+                            radius = coreR,
+                        ),
+                        radius = coreR,
+                        center = Offset(cx, 0f),
+                    )
+                }
+
                 val cardCenter = activeCardCenter
                 if (cardCenter != null && activeCardAlpha > 0.02f) {
                     val phase = raw * 10f
@@ -417,8 +539,8 @@ fun NfcGlowWarpContainer(
                     val haloR = maxOf(portraitCardW, portraitCardH) * (0.95f * maxOf(activeCardScaleX, activeCardScaleY).coerceAtLeast(0.42f))
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to accentCol.copy(alpha = 0.52f * activeCardAlpha),
-                            0.45f to accentCol.copy(alpha = 0.20f * activeCardAlpha),
+                            0f to activeAccentCol.copy(alpha = 0.52f * activeCardAlpha),
+                            0.45f to activeAccentCol.copy(alpha = 0.20f * activeCardAlpha),
                             1f to Color.Transparent,
                             center = Offset(cardCenter.x + swayX, cardCenter.y - swayY),
                             radius = haloR,
@@ -428,8 +550,8 @@ fun NfcGlowWarpContainer(
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to secondaryCol.copy(alpha = 0.44f * activeCardAlpha),
-                            0.48f to secondaryCol.copy(alpha = 0.16f * activeCardAlpha),
+                            0f to activeSecondaryCol.copy(alpha = 0.44f * activeCardAlpha),
+                            0.48f to activeSecondaryCol.copy(alpha = 0.16f * activeCardAlpha),
                             1f to Color.Transparent,
                             center = Offset(cardCenter.x - swayX, cardCenter.y + swayY),
                             radius = haloR * 0.92f,
@@ -452,7 +574,7 @@ fun NfcGlowWarpContainer(
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             0f to Color.White.copy(alpha = 0.72f * miniImpactGlow),
-                            0.52f to accentCol.copy(alpha = 0.26f * miniImpactGlow),
+                            0.52f to incomingAccentCol.copy(alpha = 0.26f * miniImpactGlow),
                             1f to Color.Transparent,
                             center = targetMiniRect.center,
                             radius = radius,
@@ -529,7 +651,7 @@ fun NfcGlowWarpContainer(
 
             if (activeCardCenter != null && activeCardAlpha > 0.01f) {
                 AppWindowThumbnailCard(
-                    artworkUrl = warp.artworkUrl,
+                    artworkUrl = activeCardArtUrl,
                     widthPx = portraitCardW.coerceAtLeast(24f),
                     heightPx = portraitCardH.coerceAtLeast(24f),
                     center = activeCardCenter,

@@ -96,11 +96,12 @@ object NfcTapProtocol {
     const val CLA_SENTINEL: Byte = 0x80.toByte()
     const val INS_GET_PAYLOAD: Byte = 0x01
     const val INS_ACK_BURST: Byte = 0x02
+    const val INS_PUT_PEER_PAYLOAD: Byte = 0x03
 
     val SW_OK: ByteArray = byteArrayOf(0x90.toByte(), 0x00)
     val SW_MORE: ByteArray = byteArrayOf(0x61, 0x00)
     val SW_ERR: ByteArray = byteArrayOf(0x6F, 0x00)
-    const val CHUNK_SIZE = 200
+    const val CHUNK_SIZE = 180
 
     fun isSelectAid(apdu: ByteArray): Boolean {
         if (apdu.size < 5 + AID.size) return false
@@ -131,6 +132,15 @@ object NfcTapProtocol {
             data.size.toByte(),
         ) + data
     }
+
+    fun putPeerPayloadApdu(chunkIndex: Int, hasMore: Boolean, chunk: ByteArray): ByteArray =
+        byteArrayOf(
+            CLA_SENTINEL,
+            INS_PUT_PEER_PAYLOAD,
+            (chunkIndex and 0xFF).toByte(),
+            if (hasMore) 0x01 else 0x00,
+            chunk.size.toByte(),
+        ) + chunk
 
     fun statusOk(resp: ByteArray): Boolean =
         resp.size >= 2 && resp[resp.size - 2] == 0x90.toByte() && resp[resp.size - 1] == 0x00.toByte()

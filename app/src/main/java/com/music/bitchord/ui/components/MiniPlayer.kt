@@ -579,7 +579,8 @@ fun MiniPlayer(
             if (glow > 0.005f) {
                 val center = Offset(size.width * 0.5f, size.height * 0.5f)
                 val radius = size.width * 0.74f
-                val warpAccent = Color(nfcWarpState.value.accentColor)
+                val warpVal = nfcWarpState.value
+                val warpAccent = Color(if (warpVal.isExchange) warpVal.peerAccentColor else warpVal.accentColor)
                 if (approach > 0.01f) {
                     drawRect(
                         brush = Brush.radialGradient(
@@ -753,7 +754,8 @@ fun MiniPlayer(
                     val center = Offset(size.width * 0.5f, size.height * 0.5f)
                     val r = maxOf(size.width * 0.62f, size.height * 1.4f)
                     if (approach > 0.01f) {
-                        val warpAccent = Color(nfcWarpState.value.accentColor)
+                        val warpVal = nfcWarpState.value
+                        val warpAccent = Color(if (warpVal.isExchange) warpVal.peerAccentColor else warpVal.accentColor)
                         drawRect(
                             brush = Brush.radialGradient(
                                 0f to warpAccent.copy(alpha = (if (usePrismal) 0.28f else 0.42f) * approach),
