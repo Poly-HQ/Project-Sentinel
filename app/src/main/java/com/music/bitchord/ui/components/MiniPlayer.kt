@@ -98,7 +98,14 @@ import com.styropyr0.prismal.shapes.PrismalRoundedRectangle
 import com.styropyr0.prismal.sources.rememberPrismalCanvasSource
 import com.styropyr0.prismal.sources.rememberPrismalMergedSource
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -408,7 +415,59 @@ fun MiniPlayer(
     }
 
     val slideDistance = if (barWidthPx > 0f) barWidthPx + cardGapPx else 1f
-    val mainAura = rememberMiniAuraState(song)
+    val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
+    val animatedCanvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
+    val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
+    val meteredConnection by AppSettings.meteredConnection.collectAsStateWithLifecycle()
+    val disableSpotifyCanvas by AppSettings.disableSpotifyCanvas.collectAsStateWithLifecycle()
+    val allowMiniCanvas = animatedCanvasEnabled && !showsPicture && (meteredConnection != true || canvasOverCellular)
+    var miniCanvas by remember(song.videoId) {
+        mutableStateOf(
+            CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY },
+        )
+    }
+    LaunchedEffect(song.videoId, song.albumName, allowMiniCanvas, disableSpotifyCanvas) {
+        if (!allowMiniCanvas) {
+            miniCanvas = null
+            return@LaunchedEffect
+        }
+        val cached = CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
+        miniCanvas = cached ?: CanvasRepository.canvasFor(song)
+            ?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
+    }
+    var showAnimatedArtwork by remember(song.videoId, miniCanvas?.url) { mutableStateOf(false) }
+    var completedLoops by remember(song.videoId, miniCanvas?.url) { mutableIntStateOf(0) }
+    var cycleToken by remember(song.videoId, miniCanvas?.url) { mutableIntStateOf(0) }
+    var liveCanvasFrame by remember(song.videoId, miniCanvas?.url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(song.videoId, miniCanvas?.url, allowMiniCanvas, isPlaying, animationsActive, showAnimatedArtwork, cycleToken) {
+        if (!allowMiniCanvas || miniCanvas == null) {
+            showAnimatedArtwork = false
+            liveCanvasFrame = null
+            return@LaunchedEffect
+        }
+        if (!isPlaying || !animationsActive) return@LaunchedEffect
+        if (!showAnimatedArtwork) {
+            liveCanvasFrame = null
+            delay(5_000L)
+            completedLoops = 0
+            showAnimatedArtwork = true
+        } else {
+            delay(26_000L)
+            completedLoops = 0
+            showAnimatedArtwork = false
+            liveCanvasFrame = null
+            cycleToken++
+        }
+    }
+    val miniCanvasAlpha by animateFloatAsState(
+        targetValue = if (showAnimatedArtwork && allowMiniCanvas && miniCanvas != null) 1f else 0f,
+        animationSpec = tween(420),
+        label = "miniCanvasCycleAlpha",
+    )
+    val mainAura = rememberMiniAuraState(
+        song = song,
+        liveFrame = liveCanvasFrame.takeIf { showAnimatedArtwork },
+    )
     val pageBackdrop = LocalPrismalBackdrop.current
     val usePrismal = LocalPrismalGlassEnabled.current && pageBackdrop != null
     val cardSurfaceModifier: Modifier = if (usePrismal) {
@@ -455,26 +514,6 @@ fun MiniPlayer(
             .clip(shape)
     } else {
         cardSurfaceModifier
-    }
-    val showsPicture = song.isVideo && MusicOnlyPlayback.showsPicture(song.videoId)
-    val animatedCanvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
-    val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
-    val meteredConnection by AppSettings.meteredConnection.collectAsStateWithLifecycle()
-    val disableSpotifyCanvas by AppSettings.disableSpotifyCanvas.collectAsStateWithLifecycle()
-    val allowMiniCanvas = animatedCanvasEnabled && !showsPicture && (meteredConnection != true || canvasOverCellular)
-    var miniCanvas by remember(song.videoId) {
-        mutableStateOf(
-            CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY },
-        )
-    }
-    LaunchedEffect(song.videoId, song.albumName, allowMiniCanvas, disableSpotifyCanvas) {
-        if (!allowMiniCanvas) {
-            miniCanvas = null
-            return@LaunchedEffect
-        }
-        val cached = CanvasRepository.cached(song)?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
-        miniCanvas = cached ?: CanvasRepository.canvasFor(song)
-            ?.takeUnless { disableSpotifyCanvas && it.source == CanvasSource.SPOTIFY }
     }
 
     Box(
@@ -599,13 +638,7 @@ fun MiniPlayer(
                 targetValue = if (showsPicture && !VideoThumbnails.square) VIDEO_ART_WIDTH else 40.dp,
                 label = "miniArtWidth",
             )
-            val artModel = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
-            val thumbColors = rememberArtworkAuraColors(artModel)
-            val thumbGlow by animateColorAsState(
-                targetValue = thumbColors.firstOrNull() ?: Color.Transparent,
-                animationSpec = tween(420),
-                label = "miniThumbGlow",
-            )
+            val thumbGlow = mainAura.c0
             val artShape = RoundedCornerShape(ART_CORNER)
             Box(
                 modifier = Modifier
@@ -636,9 +669,25 @@ fun MiniPlayer(
                 } else if (miniCanvas != null && allowMiniCanvas) {
                     AndroidCanvasArtworkPlayer(
                         canvas = miniCanvas!!,
-                        isPlaying = isPlaying && animationsActive,
+                        isPlaying = isPlaying && animationsActive && showAnimatedArtwork,
                         contentMode = CanvasContentMode.CROP,
-                        frameCapturePx = 0,
+                        presentationAlpha = { miniCanvasAlpha },
+                        frameCapturePx = 32,
+                        refreshFrameEveryMs = 300L,
+                        onFrameCaptured = { frame ->
+                            if (showAnimatedArtwork) liveCanvasFrame = frame
+                        },
+                        onLoopCompleted = {
+                            if (showAnimatedArtwork) {
+                                completedLoops++
+                                if (completedLoops >= 2) {
+                                    completedLoops = 0
+                                    showAnimatedArtwork = false
+                                    liveCanvasFrame = null
+                                    cycleToken++
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -716,14 +765,80 @@ internal data class MiniAuraState(
     val phase: Float,
 )
 
+private fun extractEdgeAmbilightColors(image: ImageBitmap): List<Color> {
+    val bmp = image.asAndroidBitmap()
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 0 || h <= 0) return emptyList()
+    val hsv = FloatArray(3)
+    fun sampleBand(x0: Int, y0: Int, x1: Int, y1: Int): Color {
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        var count = 0L
+        var fallbackR = 0L
+        var fallbackG = 0L
+        var fallbackB = 0L
+        var fallbackCount = 0L
+        for (y in y0 until y1) {
+            for (x in x0 until x1) {
+                val px = bmp.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                fallbackR += r
+                fallbackG += g
+                fallbackB += b
+                fallbackCount++
+                if (r + g + b > 36) {
+                    rSum += r
+                    gSum += g
+                    bSum += b
+                    count++
+                }
+            }
+        }
+        val denom = if (count > 0L) count else fallbackCount.coerceAtLeast(1L)
+        val avgR = ((if (count > 0L) rSum else fallbackR) / denom).toInt().coerceIn(0, 255)
+        val avgG = ((if (count > 0L) gSum else fallbackG) / denom).toInt().coerceIn(0, 255)
+        val avgB = ((if (count > 0L) bSum else fallbackB) / denom).toInt().coerceIn(0, 255)
+        android.graphics.Color.RGBToHSV(avgR, avgG, avgB, hsv)
+        hsv[1] = (hsv[1] * 1.28f).coerceIn(0f, 1f)
+        if (hsv[2] > 0.06f) hsv[2] = hsv[2].coerceIn(0.32f, 0.96f)
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    val bandY = (h / 3).coerceAtLeast(1)
+    val bandX = (w / 3).coerceAtLeast(1)
+    return listOf(
+        sampleBand(0, 0, w, bandY),
+        sampleBand((w - bandX).coerceAtLeast(0), 0, w, h),
+        sampleBand(0, (h - bandY).coerceAtLeast(0), w, h),
+        sampleBand(0, 0, bandX, h),
+    )
+}
+
 @Composable
-private fun rememberMiniAuraState(song: Song): MiniAuraState {
+private fun rememberMiniAuraState(
+    song: Song,
+    liveFrame: ImageBitmap? = null,
+): MiniAuraState {
     val model = rememberRemoteArtworkUrl(song)?.artworkAt(ROW_ART_PX)
-    val palette = rememberArtworkAuraColors(model)
-    val c0 by animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura0")
-    val c1 by animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura1")
-    val c2 by animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura2")
-    val c3 by animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(420), label = "aura3")
+    val staticPalette = rememberArtworkAuraColors(model)
+    var dynamicPalette by remember(song.videoId) { mutableStateOf<List<Color>?>(null) }
+    LaunchedEffect(liveFrame) {
+        dynamicPalette = if (liveFrame == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { extractEdgeAmbilightColors(liveFrame) }.getOrNull()
+            }
+        }
+    }
+    val palette = dynamicPalette?.takeIf { it.isNotEmpty() } ?: staticPalette
+    val c0 by animateColorAsState(palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura0")
+    val c1 by animateColorAsState(palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura1")
+    val c2 by animateColorAsState(palette.getOrNull(2) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura2")
+    val c3 by animateColorAsState(palette.getOrNull(3) ?: palette.getOrNull(1) ?: palette.getOrNull(0) ?: Color.Transparent, tween(300), label = "aura3")
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val foreground = rememberIsForeground()
     val phase = remember { mutableFloatStateOf(0f) }
@@ -748,32 +863,33 @@ private fun DrawScope.drawMiniAuraBlooms(aura: MiniAuraState, intensity: Float =
     val h = size.height
     val thumbCenterX = (ROW_PADDING_HORIZONTAL + 20.dp).toPx()
     val thumbCenterY = h * 0.5f
-    val orbitR = h * 0.24f
+    val edgeOffset = h * 0.28f
+    val sway = h * 0.08f
     val t = aura.phase
-    val pulse0 = 1f + 0.08f * sin(t * 0.9f)
-    val pulse1 = 1f + 0.08f * sin(t * 1.1f + 1.8f)
-    val pulse2 = 1f + 0.08f * sin(t * 0.75f + 3.2f)
-    val pulse3 = 1f + 0.08f * sin(t * 1.25f + 4.7f)
+    val pulse0 = 1f + 0.07f * sin(t * 0.9f)
+    val pulse1 = 1f + 0.07f * sin(t * 1.1f + 1.8f)
+    val pulse2 = 1f + 0.07f * sin(t * 0.75f + 3.2f)
+    val pulse3 = 1f + 0.07f * sin(t * 1.25f + 4.7f)
     val blooms = arrayOf(
         Triple(
-            Offset(thumbCenterX + orbitR * cos(t * 0.9f), thumbCenterY + orbitR * sin(t * 0.8f)),
-            h * 0.88f * pulse0,
-            aura.c0 to 0.54f * intensity,
+            Offset(thumbCenterX + sway * sin(t * 0.9f), thumbCenterY - edgeOffset + sway * cos(t * 0.8f)),
+            h * 0.90f * pulse0,
+            aura.c0 to 0.58f * intensity,
         ),
         Triple(
-            Offset(thumbCenterX + orbitR * cos(-t * 1.1f + 1.8f), thumbCenterY + orbitR * sin(-t * 0.95f + 1.4f)),
-            h * 0.84f * pulse1,
-            aura.c1 to 0.48f * intensity,
+            Offset(thumbCenterX + edgeOffset + sway * cos(-t * 1.1f + 1.8f), thumbCenterY + sway * sin(-t * 0.95f + 1.4f)),
+            h * 0.88f * pulse1,
+            aura.c1 to 0.52f * intensity,
         ),
         Triple(
-            Offset(thumbCenterX + orbitR * 1.15f * sin(t * 0.75f + 3.2f), thumbCenterY + orbitR * cos(t * 1.05f + 2.6f)),
+            Offset(thumbCenterX + sway * sin(t * 0.75f + 3.2f), thumbCenterY + edgeOffset + sway * cos(t * 1.05f + 2.6f)),
             h * 0.92f * pulse2,
-            aura.c2 to 0.42f * intensity,
+            aura.c2 to 0.48f * intensity,
         ),
         Triple(
-            Offset(thumbCenterX + orbitR * 0.95f * cos(t * 1.25f + 4.7f), thumbCenterY + orbitR * 0.9f * sin(-t * 0.85f + 4.1f)),
-            h * 0.80f * pulse3,
-            aura.c3 to 0.38f * intensity,
+            Offset(thumbCenterX - edgeOffset + sway * cos(t * 1.25f + 4.7f), thumbCenterY + sway * sin(-t * 0.85f + 4.1f)),
+            h * 0.84f * pulse3,
+            aura.c3 to 0.46f * intensity,
         ),
     )
     for ((center, radius, colorAndAlpha) in blooms) {

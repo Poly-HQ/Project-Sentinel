@@ -213,6 +213,7 @@ internal fun AndroidCanvasArtworkPlayer(
     startPositionMs: Long = 0L,
     revealInstantly: Boolean = false,
     captureStill: Boolean = false,
+    onLoopCompleted: () -> Unit = {},
     onStillCaptured: (ImageBitmap?, Long) -> Unit = { _, _ -> },
     onResumed: () -> Unit = {},
     nowPlaying: Boolean = false,
@@ -287,8 +288,19 @@ internal fun AndroidCanvasArtworkPlayer(
         pendingTextureFrame = null
     }
 
+    val reportLoopCompleted by rememberUpdatedState(onLoopCompleted)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    reportLoopCompleted()
+                }
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 val width = videoSize.width * videoSize.pixelWidthHeightRatio
                 val aspect = if (width.isFinite() && width > 0f && videoSize.height > 0) {
