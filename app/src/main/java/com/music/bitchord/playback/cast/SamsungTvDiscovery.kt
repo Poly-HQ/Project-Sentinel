@@ -356,7 +356,7 @@ object SamsungTvDiscovery {
     ): Result<String> {
         val connected = CompletableDeferred<Result<String?>>()
         val reply = CompletableDeferred<String>()
-        @Volatile var sentLaunch = false
+        val sentLaunch = java.util.concurrent.atomic.AtomicBoolean(false)
         val request = Request.Builder().url(endpoint).build()
         var socket: WebSocket? = null
         val listener = object : WebSocketListener() {
@@ -366,7 +366,7 @@ object SamsungTvDiscovery {
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 Log.i(TAG, "WS msg: $text")
-                if (sentLaunch && !reply.isCompleted) {
+                if (sentLaunch.get() && !reply.isCompleted) {
                     reply.complete(text)
                 }
                 val json = runCatching { JSONObject(text) }.getOrNull() ?: return
@@ -435,7 +435,7 @@ object SamsungTvDiscovery {
                     },
                 )
             }
-            sentLaunch = true
+            sentLaunch.set(true)
             val payload = launch.toString()
             Log.i(TAG, "WS send ($actionType): $payload")
             socket.send(payload)
