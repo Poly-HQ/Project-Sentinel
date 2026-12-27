@@ -2217,60 +2217,64 @@ private fun BitChordApp(
         }
     }
 
+    var lastSyncedVideoId by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(nfcIncoming, controller) {
         val payload = nfcIncoming ?: return@LaunchedEffect
         val session = controller ?: return@LaunchedEffect
         NfcTapController.consumeIncoming()
-        when (payload.mode) {
-            TapSharePayload.MODE_PARTY -> {
-                if (payload.partyCode.isNotBlank()) {
-                    ListenTogether.joinParty(payload.partyCode)
-                    showNowPlaying = true
+        scope.launch {
+            when (payload.mode) {
+                TapSharePayload.MODE_PARTY -> {
+                    if (payload.partyCode.isNotBlank()) {
+                        ListenTogether.joinParty(payload.partyCode)
+                        showNowPlaying = true
+                    }
                 }
-            }
-            TapSharePayload.MODE_DETAIL -> {
-                if (payload.browseId.isNotBlank()) {
-                    dismissPlayer()
-                    viewModel.openDetail(
-                        browseId = payload.browseId,
-                        title = payload.browseTitle,
-                        subtitle = payload.browseSubtitle,
-                        thumbnailUrl = payload.artworkUrl.ifBlank { null },
-                        type = NfcTapController.parseBrowseType(payload.browseType),
-                    )
+                TapSharePayload.MODE_DETAIL -> {
+                    if (payload.browseId.isNotBlank()) {
+                        dismissPlayer()
+                        viewModel.openDetail(
+                            browseId = payload.browseId,
+                            title = payload.browseTitle,
+                            subtitle = payload.browseSubtitle,
+                            thumbnailUrl = payload.artworkUrl.ifBlank { null },
+                            type = NfcTapController.parseBrowseType(payload.browseType),
+                        )
+                    }
                 }
-            }
-            else -> {
-                if (payload.videoId.isNotBlank()) {
-                    val song = YtMusicRepository.trackLinks(payload.videoId).getOrNull()
-                        ?: Song(
+                else -> {
+                    if (payload.videoId.isNotBlank()) {
+                        val quickSong = Song(
                             videoId = payload.videoId,
                             title = payload.title.ifBlank { "Shared Track" },
                             artist = payload.artist,
                             thumbnailUrl = payload.artworkUrl.ifBlank { null },
                         )
-                    val peer = payload.senderName.ifBlank { "Nearby" }
-                    playRadio(song, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId))
-                    showNowPlaying = true
-                    if (payload.lanSyncUrl.isNotBlank()) {
-                        NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
-                    }
-                    var waited = 0
-                    while (waited < 60) {
-                        if (session.currentMediaItem?.mediaId == payload.videoId &&
-                            session.playbackState == androidx.media3.common.Player.STATE_READY
-                        ) break
-                        kotlinx.coroutines.delay(100L)
-                        waited++
-                    }
-                    val targetPos = if (payload.playing) {
-                        (payload.posMs + (System.currentTimeMillis() - payload.sentAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
-                    } else {
-                        payload.posMs.coerceAtLeast(0L)
-                    }
-                    runCatching {
-                        session.seekTo(targetPos)
-                        if (payload.playing) session.play() else session.pause()
+                        val peer = payload.senderName.ifBlank { "Nearby" }
+                        lastSyncedVideoId = payload.videoId
+                        playRadio(quickSong, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, quickSong.videoId))
+                        showNowPlaying = true
+                        if (payload.lanSyncUrl.isNotBlank()) {
+                            NfcTapSync.connectAsGuest(context, payload.lanSyncUrl, peer)
+                        }
+                        var waited = 0
+                        while (waited < 80) {
+                            if (session.currentMediaItem?.mediaId == payload.videoId &&
+                                session.playbackState == androidx.media3.common.Player.STATE_READY
+                            ) break
+                            kotlinx.coroutines.delay(100L)
+                            waited++
+                        }
+                        val targetPos = if (payload.playing) {
+                            (payload.posMs + (System.currentTimeMillis() - payload.sentAtMs).coerceAtLeast(0L)).coerceAtLeast(0L)
+                        } else {
+                            payload.posMs.coerceAtLeast(0L)
+                        }
+                        runCatching {
+                            session.seekTo(targetPos)
+                            if (payload.playing) session.play() else session.pause()
+                        }
                     }
                 }
             }
@@ -2283,19 +2287,19 @@ private fun BitChordApp(
         val syncState = NfcTapSync.session.value
         if (!syncState.active || syncState.isHost) return@LaunchedEffect
         val currentId = session.currentMediaItem?.mediaId
-        if (remote.videoId.isNotBlank() && remote.videoId != currentId) {
-            val song = YtMusicRepository.trackLinks(remote.videoId).getOrNull()
-                ?: Song(
-                    videoId = remote.videoId,
-                    title = remote.title.ifBlank { "Synced Track" },
-                    artist = remote.artist,
-                    thumbnailUrl = remote.artworkUrl.ifBlank { null },
-                )
+        if (remote.videoId.isNotBlank() && remote.videoId != currentId && remote.videoId != lastSyncedVideoId) {
+            lastSyncedVideoId = remote.videoId
+            val song = Song(
+                videoId = remote.videoId,
+                title = remote.title.ifBlank { "Synced Track" },
+                artist = remote.artist,
+                thumbnailUrl = remote.artworkUrl.ifBlank { null },
+            )
             val peer = syncState.peerName.ifBlank { "Nearby" }
             playRadio(song, QueueSource("NFC Tap • $peer", PlaybackSourceType.SHARED_LINK, song.videoId))
             return@LaunchedEffect
         }
-        if (session.playbackState == androidx.media3.common.Player.STATE_READY) {
+        if (currentId == remote.videoId && session.playbackState == androidx.media3.common.Player.STATE_READY) {
             if (remote.playing && !session.isPlaying) session.play()
             else if (!remote.playing && session.isPlaying) session.pause()
             if (kotlin.math.abs(session.currentPosition - remote.livePosMs) > 650L) {
