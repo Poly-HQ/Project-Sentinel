@@ -512,7 +512,7 @@ private fun artworkPageSurface(
                 )
             },
         )
-        .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+        .border(0.5.dp, Color.White.copy(alpha = 0.14f), shape)
 }
 
 /**

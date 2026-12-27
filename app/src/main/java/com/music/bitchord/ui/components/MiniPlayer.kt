@@ -708,7 +708,7 @@ fun MiniPlayer(
     }
 }
 
-private data class MiniAuraState(
+internal data class MiniAuraState(
     val c0: Color,
     val c1: Color,
     val c2: Color,
