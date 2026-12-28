@@ -69,6 +69,22 @@ class SentinelNfcHceService : HostApduService() {
                     }
                     NfcTapProtocol.SW_OK
                 }
+                NfcTapProtocol.INS_PUSH_ONE_WAY -> {
+                    val hasMore = (apdu[3].toInt() and 0xFF) == 1
+                    val lc = if (apdu.size >= 5) (apdu[4].toInt() and 0xFF) else 0
+                    if (lc > 0 && apdu.size >= 5 + lc) {
+                        incomingPeerBuffer.write(apdu, 5, lc)
+                    }
+                    if (!hasMore) {
+                        val peerPayload = TapSharePayload.fromJsonBytes(incomingPeerBuffer.toByteArray())
+                        incomingPeerBuffer.reset()
+                        if (peerPayload != null) {
+                            Log.i(TAG, "HCE PUSH_ONE_WAY received from ${peerPayload.senderName}")
+                            NfcTapController.onOneWayReceived(applicationContext, peerPayload)
+                        }
+                    }
+                    NfcTapProtocol.SW_OK
+                }
                 else -> NfcTapProtocol.SW_ERR
             }
         }

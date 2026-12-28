@@ -97,6 +97,7 @@ object NfcTapProtocol {
     const val INS_GET_PAYLOAD: Byte = 0x01
     const val INS_ACK_BURST: Byte = 0x02
     const val INS_PUT_PEER_PAYLOAD: Byte = 0x03
+    const val INS_PUSH_ONE_WAY: Byte = 0x04
 
     val SW_OK: ByteArray = byteArrayOf(0x90.toByte(), 0x00)
     val SW_MORE: ByteArray = byteArrayOf(0x61, 0x00)
@@ -137,6 +138,15 @@ object NfcTapProtocol {
         byteArrayOf(
             CLA_SENTINEL,
             INS_PUT_PEER_PAYLOAD,
+            (chunkIndex and 0xFF).toByte(),
+            if (hasMore) 0x01 else 0x00,
+            chunk.size.toByte(),
+        ) + chunk
+
+    fun pushOneWayApdu(chunkIndex: Int, hasMore: Boolean, chunk: ByteArray): ByteArray =
+        byteArrayOf(
+            CLA_SENTINEL,
+            INS_PUSH_ONE_WAY,
             (chunkIndex and 0xFF).toByte(),
             if (hasMore) 0x01 else 0x00,
             chunk.size.toByte(),

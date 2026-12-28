@@ -659,6 +659,68 @@ object NfcTapController {
         _incoming.value = IncomingTapEvent(payload = peerIncoming, isExchange = true)
     }
 
+    private fun activeSharePriority(): Int = when (_ui.value.roleOverride) {
+        NfcRoleOverride.RECEIVE -> 0
+        NfcRoleOverride.SEND -> when {
+            ListenTogether.state.value.inParty -> 3
+            isSharingDetailNow() -> 2
+            else -> 1
+        }
+        NfcRoleOverride.AUTO -> when {
+            ListenTogether.state.value.inParty -> 3
+            isSharingDetailNow() -> 2
+            currentPlaying -> 1
+            else -> 0
+        }
+    }
+
+    private fun payloadPriority(payload: TapSharePayload): Int = when (payload.mode) {
+        TapSharePayload.MODE_PARTY -> if (payload.partyCode.isNotBlank()) 3 else 0
+        TapSharePayload.MODE_DETAIL -> if (payload.browseId.isNotBlank() || payload.lanSyncUrl.isNotBlank()) 2 else 0
+        TapSharePayload.MODE_TRACK -> if (payload.videoId.isNotBlank()) 1 else 0
+        else -> 0
+    }
+
+    fun onOneWayReceived(context: Context, peerPayload: TapSharePayload) {
+        val now = System.currentTimeMillis()
+        if (now - lastBurstAtMs < 600L) return
+        lastBurstAtMs = now
+        lastTapReceivedElapsedMs = SystemClock.elapsedRealtime()
+        pauseDualRoleBriefly(3_800L)
+        val isDetail = peerPayload.mode == TapSharePayload.MODE_DETAIL
+        val peer = peerPayload.senderName.ifBlank { "Nearby phone" }
+        val sub = peerPayload.title.ifBlank { peerPayload.browseTitle.ifBlank { "Synced playback" } }
+        val incomingAccent = parseHexColor(peerPayload.accentHex, DEFAULT_ACCENT)
+        val incomingSecondary = parseHexColor(peerPayload.secondaryHex, DEFAULT_SECONDARY)
+        if (!isDetail && peerPayload.videoId.isNotBlank()) {
+            val prev = currentSong
+            _heldPreviousSong.value = prev
+            _outgoingMiniArtUrl.value = prev?.thumbnailUrl
+            _pendingMiniRevealVideoId.value = peerPayload.videoId
+            _holdMiniPlayerSpawn.value = (prev == null)
+        } else {
+            clearMiniRevealHold()
+        }
+        triggerBurst(
+            context = context,
+            isSender = false,
+            isExchange = false,
+            outgoingIsDetailShare = false,
+            isDetailShare = isDetail,
+            artworkUrl = peerPayload.artworkUrl,
+            peerArtworkUrl = peerPayload.artworkUrl,
+            trackTitle = sub,
+            accent = incomingAccent,
+            secondary = incomingSecondary,
+            peerAccent = incomingAccent,
+            peerSecondary = incomingSecondary,
+            title = "Synced with $peer",
+            subtitle = sub,
+            showLeave = !isDetail && peerPayload.lanSyncUrl.isNotBlank(),
+        )
+        _incoming.value = IncomingTapEvent(payload = peerPayload, isExchange = false)
+    }
+
     fun onSenderDeactivated() {
         if (_warp.value.phase == NfcWarpPhase.CONTACT) {
             _warp.update { it.copy(phase = NfcWarpPhase.IDLE) }
@@ -748,13 +810,16 @@ object NfcTapController {
                 }
                 val peerPayload = TapSharePayload.fromJsonBytes(out.toByteArray()) ?: return@launch
 
-                val shouldExchange = _ui.value.roleOverride == NfcRoleOverride.AUTO && isSendingMode()
-                if (shouldExchange) {
+                val myPriority = if (_ui.value.roleOverride == NfcRoleOverride.AUTO) activeSharePriority() else 0
+                val peerPriority = payloadPriority(peerPayload)
+                val pushOneWayToPeer = myPriority > peerPriority && myPriority > 0
+                val shouldExchange = myPriority == peerPriority && (myPriority == 1 || myPriority == 2)
+                if (pushOneWayToPeer || shouldExchange) {
                     val myPosMs = readCurrentPositionSuspend()
                     val myPayload = prepareOutgoingPayload(
                         context = context,
                         resolvedPosMs = myPosMs,
-                        includeTrackLanHost = false,
+                        includeTrackLanHost = pushOneWayToPeer,
                     )
                     val myBytes = myPayload.toJsonBytes()
                     val maxChunk = runCatching { (iso.maxTransceiveLength - 8).coerceIn(64, NfcTapProtocol.CHUNK_SIZE) }
@@ -766,7 +831,12 @@ object NfcTapController {
                         val end = minOf(offset + maxChunk, myBytes.size)
                         val slice = if (offset < end) myBytes.copyOfRange(offset, end) else ByteArray(0)
                         val hasMore = end < myBytes.size
-                        val resp = iso.transceive(NfcTapProtocol.putPeerPayloadApdu(idx, hasMore, slice))
+                        val apdu = if (pushOneWayToPeer) {
+                            NfcTapProtocol.pushOneWayApdu(idx, hasMore, slice)
+                        } else {
+                            NfcTapProtocol.putPeerPayloadApdu(idx, hasMore, slice)
+                        }
+                        val resp = iso.transceive(apdu)
                         if (!NfcTapProtocol.statusOk(resp)) {
                             pushedOk = false
                             break
@@ -776,11 +846,15 @@ object NfcTapController {
                         if (!hasMore) break
                     }
                     if (pushedOk) {
-                        onExchangeBurst(
-                            context = context,
-                            myOutgoing = myPayload,
-                            peerIncoming = peerPayload,
-                        )
+                        if (pushOneWayToPeer) {
+                            onSenderBurst(context, peerPayload.senderName.ifBlank { "Nearby phone" })
+                        } else {
+                            onExchangeBurst(
+                                context = context,
+                                myOutgoing = myPayload,
+                                peerIncoming = peerPayload,
+                            )
+                        }
                         return@launch
                     }
                 }
@@ -789,41 +863,7 @@ object NfcTapController {
                 if (!NfcTapProtocol.statusOk(ackResp)) {
                     Log.w(TAG, "ACK_BURST non-OK")
                 }
-                lastBurstAtMs = System.currentTimeMillis()
-                lastTapReceivedElapsedMs = SystemClock.elapsedRealtime()
-                pauseDualRoleBriefly(3_800L)
-                val isDetail = peerPayload.mode == TapSharePayload.MODE_DETAIL
-                val peer = peerPayload.senderName.ifBlank { "Nearby phone" }
-                val sub = peerPayload.title.ifBlank { peerPayload.browseTitle.ifBlank { "Synced playback" } }
-                val incomingAccent = parseHexColor(peerPayload.accentHex, DEFAULT_ACCENT)
-                val incomingSecondary = parseHexColor(peerPayload.secondaryHex, DEFAULT_SECONDARY)
-                if (!isDetail && peerPayload.videoId.isNotBlank()) {
-                    val prev = currentSong
-                    _heldPreviousSong.value = prev
-                    _outgoingMiniArtUrl.value = prev?.thumbnailUrl
-                    _pendingMiniRevealVideoId.value = peerPayload.videoId
-                    _holdMiniPlayerSpawn.value = (prev == null)
-                } else {
-                    clearMiniRevealHold()
-                }
-                triggerBurst(
-                    context = context,
-                    isSender = false,
-                    isExchange = false,
-                    outgoingIsDetailShare = false,
-                    isDetailShare = isDetail,
-                    artworkUrl = peerPayload.artworkUrl,
-                    peerArtworkUrl = peerPayload.artworkUrl,
-                    trackTitle = sub,
-                    accent = incomingAccent,
-                    secondary = incomingSecondary,
-                    peerAccent = incomingAccent,
-                    peerSecondary = incomingSecondary,
-                    title = "Synced with $peer",
-                    subtitle = sub,
-                    showLeave = !isDetail && peerPayload.lanSyncUrl.isNotBlank(),
-                )
-                _incoming.value = IncomingTapEvent(payload = peerPayload, isExchange = false)
+                onOneWayReceived(context, peerPayload)
             } catch (e: Throwable) {
                 Log.w(TAG, "NFC tag exchange ended: ${e.javaClass.simpleName}: ${e.message}")
                 if (_warp.value.phase == NfcWarpPhase.CONTACT) {
